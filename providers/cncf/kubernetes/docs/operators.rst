@@ -488,8 +488,10 @@ components that are not exposed by the Kubernetes API cannot be targeted. The Ku
 requires ``get`` access to ``pods`` and ``pods/exec``; see :doc:`kubernetes_rbac`.
 
 If the task or its worker stops while the command is running, Airflow closes the exec connection
-but does not modify the target Pod. Kubernetes cannot always determine whether a command completed
-before a connection failure, so configure task retries only when the command is safe to repeat.
+but does not modify the target Pod. Closing the connection does not stop the command, which can keep
+running in the container after the task has failed, so a retry can overlap with it. Kubernetes cannot
+always determine whether a command completed before a connection failure, so configure task retries
+only when the command is safe to repeat.
 
 SparkKubernetesOperator
 ==========================

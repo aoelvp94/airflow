@@ -339,6 +339,43 @@ class TestKubernetesPodExecOperator:
         assert operator._exec_client is None
         assert operator._exec_target is None
 
+    @pytest.mark.parametrize(
+        "read_error",
+        [
+            TypeError("'NoneType' object is not subscriptable"),
+            OSError(9, "Bad file descriptor"),
+            RuntimeError("Connection to remote host was lost."),
+        ],
+    )
+    @mock.patch(f"{MODULE}.kubernetes_stream", autospec=True)
+    def test_on_kill_reports_cancellation_when_reading_fails(self, kubernetes_stream_mock, read_error):
+        operator, _ = create_operator(namespace="test-namespace")
+        exec_client = create_exec_client(returncode=None)
+
+        def killed_while_reading(timeout):
+            operator.on_kill()
+            raise read_error
+
+        exec_client.update.side_effect = killed_while_reading
+        kubernetes_stream_mock.return_value = exec_client
+
+        with pytest.raises(RuntimeError, match="was stopped by on_kill") as error:
+            operator.execute(context={})
+
+        assert error.value.__cause__ is read_error
+        exec_client.close.assert_called_once_with()
+        assert operator._exec_client is None
+
+    @mock.patch(f"{MODULE}.kubernetes_stream", autospec=True)
+    def test_on_kill_reports_cancellation_without_exit_code(self, kubernetes_stream_mock):
+        operator, _ = create_operator(namespace="test-namespace")
+        exec_client = create_exec_client(returncode=None)
+        exec_client.is_open.side_effect = lambda: (operator.on_kill(), False)[1]
+        kubernetes_stream_mock.return_value = exec_client
+
+        with pytest.raises(RuntimeError, match="may still be running in the container"):
+            operator.execute(context={})
+
     @mock.patch(f"{MODULE}.kubernetes_stream", autospec=True)
     def test_execute_closes_connection_when_output_consumption_fails(self, kubernetes_stream_mock):
         operator, _ = create_operator(namespace="test-namespace")

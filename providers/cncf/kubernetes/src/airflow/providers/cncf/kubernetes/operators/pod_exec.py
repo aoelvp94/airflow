@@ -117,6 +117,7 @@ class KubernetesPodExecOperator(BaseOperator):
         self.max_xcom_output_size = max_xcom_output_size
         self._exec_client: WSClient | None = None
         self._exec_target: tuple[str, str, str] | None = None
+        self._kill_requested = False
 
     @cached_property
     def hook(self) -> KubernetesHook:
@@ -257,6 +258,7 @@ class KubernetesPodExecOperator(BaseOperator):
         )
 
         self._exec_target = (namespace, self.pod_name, container_name)
+        self._kill_requested = False
         try:
             exec_client = kubernetes_stream(
                 self.client.connect_get_namespaced_pod_exec,
@@ -277,9 +279,17 @@ class KubernetesPodExecOperator(BaseOperator):
             raise RuntimeError(
                 f"Unable to execute command in pod {namespace}/{self.pod_name}: {error.reason or error}"
             ) from error
+        except Exception as error:
+            # on_kill() closes the client under the reading loop; what the loop then raises depends on
+            # timing (WebSocketConnectionClosedException, OSError, TypeError, ...). Report the cancellation.
+            if self._kill_requested:
+                raise RuntimeError(self._killed_message(namespace, container_name)) from error
+            raise
         finally:
             self._close_exec_client()
 
+        if return_code is None and self._kill_requested:
+            raise RuntimeError(self._killed_message(namespace, container_name))
         if return_code is None:
             raise RuntimeError(
                 f"Command in container {container_name!r} of pod {namespace}/{self.pod_name} ended "
@@ -292,6 +302,14 @@ class KubernetesPodExecOperator(BaseOperator):
             )
         return output if self.do_xcom_push else None
 
+    def _killed_message(self, namespace: str, container_name: str) -> str:
+        return (
+            f"Command in container {container_name!r} of pod {namespace}/{self.pod_name} was stopped by "
+            "on_kill() before it reported an exit code. Closing the exec connection does not stop the "
+            "command, which may still be running in the container."
+        )
+
     def on_kill(self) -> None:
         """Close the active Kubernetes exec connection without modifying the target pod."""
+        self._kill_requested = True
         self._close_exec_client()
