@@ -119,7 +119,7 @@ def seed(source: RecordingHook, count: int) -> None:
 
 def fingerprint(hook: RecordingHook, table: tuple[str, ...]) -> tuple:
     with hook.get_conn() as conn:
-        return conn.execute(
+        row = conn.execute(
             sql.SQL("""
             SELECT count(*), md5(string_agg(md5(ROW(id,numbers,payload,note)::text), '' ORDER BY id)),
                    count(*) FILTER (WHERE numbers IS NULL),
@@ -128,6 +128,8 @@ def fingerprint(hook: RecordingHook, table: tuple[str, ...]) -> tuple:
             FROM {}
         """).format(sql.Identifier(*table))
         ).fetchone()
+        assert row is not None
+        return row
 
 
 @pytest.mark.parametrize("copy_format", ["text", "csv", "binary"])
