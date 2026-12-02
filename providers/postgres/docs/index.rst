@@ -34,6 +34,7 @@
     :caption: Guides
 
     Connection types <connections/postgres>
+    Hooks <hooks>
     Operators <operators>
 
 .. toctree::

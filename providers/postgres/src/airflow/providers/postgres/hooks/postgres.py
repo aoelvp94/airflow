@@ -18,9 +18,10 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Iterable, Mapping
-from contextlib import closing
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import ExitStack, closing
 from copy import deepcopy
+from dataclasses import dataclass
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, Literal, NoReturn, Protocol, TypeAlias, cast, overload
 
@@ -49,6 +50,8 @@ except (ImportError, ModuleNotFoundError):
     USE_PSYCOPG3 = False
 
 if USE_PSYCOPG3:
+    from psycopg import sql as pg_sql
+    from psycopg.pq import TransactionStatus
     from psycopg.rows import dict_row, namedtuple_row
     from psycopg.types.json import register_default_adapters
 
@@ -101,6 +104,63 @@ class CompatConnection(Protocol):
     def close(self) -> None: ...
     def __enter__(self) -> Any: ...
     def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None: ...
+
+
+CopyFormat: TypeAlias = Literal["text", "csv", "binary"]
+
+
+@dataclass(frozen=True)
+class PostgresCopyResult:
+    """Destination row count and number of bytes streamed by :meth:`PostgresHook.copy_to`."""
+
+    rows: int
+    bytes_written: int
+
+
+def _validate_copy_identifiers(names: Sequence[str], label: str) -> None:
+    if isinstance(names, str) or not names:
+        raise ValueError(f"{label} must be a nonempty sequence of identifier components")
+    if any(not isinstance(name, str) or not name or "\x00" in name for name in names):
+        raise ValueError(f"{label} must contain nonempty identifiers without NUL characters")
+
+
+def _build_copy_options(
+    copy_format: CopyFormat,
+    delimiter: str | None,
+    null: str | None,
+    quote: str | None,
+    escape: str | None,
+) -> pg_sql.Composed:
+    if copy_format not in ("text", "csv", "binary"):
+        raise ValueError("copy_format must be text, csv or binary")
+    if copy_format == "binary" and any(value is not None for value in (delimiter, null, quote, escape)):
+        raise ValueError("binary COPY does not accept delimiter, null, quote or escape")
+    if copy_format != "csv" and (quote is not None or escape is not None):
+        raise ValueError("quote and escape are only supported by csv COPY")
+    for name, value in (("delimiter", delimiter), ("quote", quote), ("escape", escape)):
+        if value is not None and (
+            not isinstance(value, str) or len(value.encode("utf-8")) != 1 or value in "\r\n\x00"
+        ):
+            raise ValueError(f"{name} must be one UTF-8 byte other than CR, LF or NUL")
+    effective_delimiter = delimiter if delimiter is not None else ("," if copy_format == "csv" else "\t")
+    effective_quote = quote if quote is not None else '"'
+    if copy_format == "text" and effective_delimiter == "\\":
+        raise ValueError("text COPY delimiter cannot be a backslash")
+    if copy_format == "csv" and effective_delimiter == effective_quote:
+        raise ValueError("csv COPY delimiter and quote must differ")
+    if null is not None and (
+        not isinstance(null, str)
+        or any(char in null for char in ("\r", "\n", "\x00", effective_delimiter))
+        or (copy_format == "csv" and effective_quote in null)
+    ):
+        raise ValueError("null must not contain CR, LF, NUL, the delimiter or the csv quote")
+    options: list[pg_sql.Composable] = [pg_sql.SQL("FORMAT {}").format(pg_sql.SQL(copy_format))]
+    if copy_format != "binary":
+        options.append(pg_sql.SQL("ENCODING 'UTF8'"))
+    for name, value in (("DELIMITER", delimiter), ("NULL", null), ("QUOTE", quote), ("ESCAPE", escape)):
+        if value is not None:
+            options.append(pg_sql.SQL("{} {}").format(pg_sql.SQL(name), pg_sql.Literal(value)))
+    return pg_sql.SQL(", ").join(options)
 
 
 class PostgresHook(DbApiHook):
@@ -436,6 +496,108 @@ class PostgresHook(DbApiHook):
                 file.truncate(file.tell())
                 conn.commit()
                 send_sql_hook_lineage(context=self, sql=sql, sql_parameters=(filename,), cur=cur)
+
+    def copy_to(
+        self,
+        destination: PostgresHook,
+        source_table: str | tuple[str, ...],
+        destination_table: str | tuple[str, ...],
+        *,
+        columns: Sequence[str] | None = None,
+        destination_columns: Sequence[str] | None = None,
+        copy_format: CopyFormat = "text",
+        delimiter: str | None = None,
+        null: str | None = None,
+        quote: str | None = None,
+        escape: str | None = None,
+    ) -> PostgresCopyResult:
+        """
+        Stream a table or selected columns to another Postgres hook using psycopg 3 COPY.
+
+        Only the table-and-columns form is accepted; SQL expressions and queries are not
+        accepted. Strings name a single identifier; use a tuple for schema-qualified tables.
+        Identifiers and option values are quoted rather than interpolated as SQL.
+
+        Both hooks must return dedicated idle psycopg 3 connections. This method owns and
+        closes them and uses explicit transactions even when autocommit is enabled. Failures
+        roll back the destination; there is no distributed commit or retry/deduplication.
+        Destination schema and column order must match. Binary COPY additionally requires
+        compatible PostgreSQL versions and identical binary representations of column types.
+        Truncate, DDL and staging promotion must run separately in their own transactions.
+
+        :param destination: Hook supplying a distinct destination connection via ``get_conn()``.
+        :param source_table: Source table identifier or tuple of schema and table identifiers.
+        :param destination_table: Existing destination table identifier or schema/table tuple.
+        :param columns: Source columns in transfer order; ``None`` uses table COPY defaults.
+        :param destination_columns: Destination columns in transfer order, or table defaults.
+        :param copy_format: One of ``text``, ``csv`` or ``binary``; defaults to ``text``.
+        :param delimiter: Optional single-byte delimiter for text/csv.
+        :param null: Optional NULL marker for text/csv.
+        :param quote: Optional single-byte quote character for csv only.
+        :param escape: Optional single-byte escape character for csv only.
+        :return: Destination cursor row count after COPY and number of bytes streamed.
+        :raises NotImplementedError: When the provider is using psycopg 2.
+        :raises ValueError: For invalid options, identifiers or non-idle connections.
+        """
+        if not USE_PSYCOPG3:
+            raise NotImplementedError("PostgresHook.copy_to requires the provider's psycopg 3 driver")
+        source_parts = (source_table,) if isinstance(source_table, str) else source_table
+        destination_parts = (destination_table,) if isinstance(destination_table, str) else destination_table
+        _validate_copy_identifiers(source_parts, "source_table")
+        _validate_copy_identifiers(destination_parts, "destination_table")
+        for label, value in (("columns", columns), ("destination_columns", destination_columns)):
+            if value is not None:
+                _validate_copy_identifiers(value, label)
+        if (
+            columns is not None
+            and destination_columns is not None
+            and len(columns) != len(destination_columns)
+        ):
+            raise ValueError("Source and destination column lists must have the same length")
+        options = _build_copy_options(copy_format, delimiter, null, quote, escape)
+
+        def build_statement(
+            table: Sequence[str], fields: Sequence[str] | None, direction: str
+        ) -> pg_sql.Composed:
+            selected = (
+                pg_sql.SQL(" ({})").format(pg_sql.SQL(", ").join(map(pg_sql.Identifier, fields)))
+                if fields is not None
+                else pg_sql.SQL("")
+            )
+            return pg_sql.SQL("COPY {}{} {} WITH ({})").format(
+                pg_sql.Identifier(*table), selected, pg_sql.SQL(direction), options
+            )
+
+        copy_out = build_statement(source_parts, columns, "TO STDOUT")
+        copy_in = build_statement(destination_parts, destination_columns, "FROM STDIN")
+        with ExitStack() as stack:
+            source_conn = stack.enter_context(closing(self.get_conn()))
+            destination_conn = stack.enter_context(closing(destination.get_conn()))
+            if source_conn is destination_conn:
+                raise ValueError("Source and destination must use distinct dedicated connections")
+            for conn in (source_conn, destination_conn):
+                if not isinstance(conn, psycopg.Connection):
+                    raise TypeError("Both hooks must return psycopg 3 connections")
+                if conn.info.transaction_status != TransactionStatus.IDLE:
+                    raise ValueError("COPY requires dedicated idle connections")
+                stack.enter_context(conn.transaction())
+            source_cursor = stack.enter_context(source_conn.cursor())
+            destination_cursor = stack.enter_context(destination_conn.cursor())
+            settings = (
+                "SET LOCAL DateStyle = 'ISO, YMD'; SET LOCAL IntervalStyle = 'postgres'; "
+                "SET LOCAL TimeZone = 'UTC'; SET LOCAL extra_float_digits = 3; SET LOCAL bytea_output = 'hex'"
+            )
+            source_cursor.execute(settings)
+            destination_cursor.execute(settings)
+            bytes_written = 0
+            with source_cursor.copy(copy_out) as reader, destination_cursor.copy(copy_in) as writer:
+                for block in reader:
+                    writer.write(block)
+                    bytes_written += len(block)
+            rows = destination_cursor.rowcount
+            if rows < 0:
+                raise RuntimeError("Destination COPY did not report a row count")
+        return PostgresCopyResult(rows=rows, bytes_written=bytes_written)
 
     def get_uri(self) -> str:
         """
