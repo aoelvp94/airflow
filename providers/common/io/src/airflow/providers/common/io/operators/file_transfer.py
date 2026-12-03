@@ -18,8 +18,9 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
+from airflow.providers.common.io.path_copy import copy_object
 from airflow.providers.common.io.version_compat import AIRFLOW_V_3_0_PLUS
 
 if TYPE_CHECKING:
@@ -39,6 +40,13 @@ class FileTransferOperator(BaseOperator):
 
     This streams the file from the source to the destination if required
     , so it does not need to fit into memory.
+
+    A file copied to an exact destination key goes through
+    :func:`~airflow.providers.common.io.path_copy.copy_object`, so a failed copy never
+    leaves a partial object at ``dst``: it is either absent or still the object that was
+    there before. When ``dst`` names a directory (a string ending in ``/``, a bucket root,
+    or an existing directory), the file is copied into it with ``ObjectStoragePath.copy``
+    as before.
 
     :param src: The source file path or ObjectStoragePath object.
     :param dst: The destination file path or ObjectStoragePath object.
@@ -78,7 +86,17 @@ class FileTransferOperator(BaseOperator):
             if dst.exists() and dst.is_file():
                 raise ValueError(f"Destination {dst} already exists")
 
-        src.copy(dst)
+        if self._names_directory(dst, dst.fs):
+            # ``ObjectStoragePath.copy`` chooses the key inside the directory.
+            src.copy(dst)
+            return
+        # ``ObjectStoragePath.copy`` reported these to the hook lineage collector; keep doing so.
+        from airflow.providers.common.compat.lineage.hook import get_hook_lineage_collector
+
+        collector = get_hook_lineage_collector()
+        collector.add_input_asset(context=src, uri=str(src))
+        collector.add_output_asset(context=dst, uri=str(dst))
+        copy_object(src, dst)
 
     def get_openlineage_facets_on_start(self) -> OperatorLineage:
         from airflow.providers.common.compat.openlineage.facet import Dataset
@@ -104,6 +122,14 @@ class FileTransferOperator(BaseOperator):
             inputs=[input_dataset],
             outputs=[output_dataset],
         )
+
+    def _names_directory(self, dst: ObjectStoragePath, fs: Any) -> bool:
+        """Whether ``dst`` is a directory: a string ending in ``/``, a bucket root, or an existing one."""
+        if isinstance(self.dst, str) and self.dst.endswith("/"):
+            return True
+        if not dst.key or dst.key.endswith(dst.sep):
+            return True
+        return bool(fs.isdir(dst.path))
 
     @staticmethod
     def _get_path(path: str | ObjectStoragePath, conn_id: str | None) -> ObjectStoragePath:
