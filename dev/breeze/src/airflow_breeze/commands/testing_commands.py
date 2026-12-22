@@ -23,7 +23,7 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Iterable
 from datetime import datetime
 from functools import cache
 from multiprocessing.pool import Pool
@@ -145,10 +145,11 @@ from airflow_breeze.utils.run_tests import (
     is_provider_selected_in_test_types,
     run_docker_compose_tests,
 )
-from airflow_breeze.utils.run_utils import RunCommandResult, run_command
+from airflow_breeze.utils.run_utils import run_command
 from airflow_breeze.utils.selective_checks import ALL_CI_SELECTIVE_TEST_TYPES
 
 GRACE_CONTAINER_STOP_TIMEOUT = 10  # Timeout in seconds to wait for containers to get killed
+COMPOSE_PROJECT_LABEL = "com.docker.compose.project"
 
 LOW_MEMORY_CONDITION = 8 * 1024 * 1024 * 1024  # 8 GB
 DEFAULT_TOTAL_TEST_TIMEOUT = 60 * 60  # 60 minutes
@@ -448,6 +449,9 @@ def _run_tests_in_pool(
     # Put the test types in the order we want them to run
     tests_to_run = sorted(tests_to_run, key=lambda x: (sort_key.get(x, len(sorting_order)), x))
     escaped_tests = [test.replace("[", "\\[") for test in tests_to_run]
+    handler.set_compose_project_names(
+        _get_project_names(shell_params.clone_with_test(test_type=test_type))[0] for test_type in tests_to_run
+    )
     with ci_group(f"Testing {' '.join(escaped_tests)}"):
         all_params = [f"{test_type}" for test_type in tests_to_run]
         with run_with_pool(
@@ -1982,14 +1986,20 @@ class TimeoutHandler:
         # output has been terminate by setting the first element to True when the timeout is reached.
         self.shell_params = shell_params
         self.pool: Pool | None = None
+        self.compose_project_names: frozenset[str] = frozenset()
         self.terminated_on_timeout_output_list = terminated_on_timeout_output_list
         self.terminated_on_timeout_output_list[0] = False
 
     def set_pool(self, pool: Pool):
         self.pool = pool
 
+    def set_compose_project_names(self, compose_project_names: Iterable[str]):
+        self.compose_project_names = frozenset(compose_project_names)
+
     @staticmethod
     def _send_signal_to_containers(list_of_containers: list[str], signal_number: str):
+        if not list_of_containers:
+            return
         run_command(
             ["docker", "kill", "--signal", signal_number, *list_of_containers],
             check=True,
@@ -1997,14 +2007,26 @@ class TimeoutHandler:
             text=True,
         )
 
-    @staticmethod
-    def _get_running_containers() -> RunCommandResult:
-        return run_command(
-            ["docker", "ps", "-q"],
+    def _get_running_containers(self) -> list[str]:
+        """Return the IDs of running containers that belong to the compose projects of this test run.
+
+        Other containers on the host, such as unrelated compose stacks or paused kind clusters,
+        must never be signalled.
+        """
+        if not self.compose_project_names:
+            return []
+        result = run_command(
+            ["docker", "ps", "--format", f'{{{{.ID}}}} {{{{.Label "{COMPOSE_PROJECT_LABEL}"}}}}'],
             check=True,
             capture_output=True,
             text=True,
         )
+        containers = []
+        for line in result.stdout.splitlines():
+            container_id, _, compose_project_name = line.partition(" ")
+            if compose_project_name in self.compose_project_names:
+                containers.append(container_id)
+        return containers
 
     @staticmethod
     def _print_all_containers():
@@ -2020,24 +2042,27 @@ class TimeoutHandler:
             self.pool.close()
             self.pool.terminate()
             # No join here. The pool is joined already in the main function
-        console_print("[warning]Stopping all running containers[/]:")
+        console_print(
+            "[warning]Stopping running containers of compose projects[/]: "
+            f"{', '.join(sorted(self.compose_project_names))}"
+        )
         self._print_all_containers()
         if os.environ.get("CI") == "true":
             _dump_container_logs(output=None, shell_params=self.shell_params)
-        list_of_containers = self._get_running_containers().stdout.splitlines()
-        console_print("[warning]Attempting to send TERM signal to all remaining containers:")
+        list_of_containers = self._get_running_containers()
+        console_print("[warning]Attempting to send TERM signal to the test run's remaining containers:")
         console_print(list_of_containers)
         self._send_signal_to_containers(list_of_containers, "SIGTERM")
         console_print(f"[warning]Waiting {GRACE_CONTAINER_STOP_TIMEOUT} seconds for containers to stop")
         sleep(GRACE_CONTAINER_STOP_TIMEOUT)
-        containers_left = self._get_running_containers().stdout.splitlines()
+        containers_left = self._get_running_containers()
         if containers_left:
             console_print("[warning]Some containers are still running. Killing them with SIGKILL:")
             console_print(containers_left)
-            self._send_signal_to_containers(list_of_containers, "SIGKILL")
+            self._send_signal_to_containers(containers_left, "SIGKILL")
             console_print(f"[warning]Waiting {GRACE_CONTAINER_STOP_TIMEOUT} seconds for containers to stop")
             sleep(GRACE_CONTAINER_STOP_TIMEOUT)
-            containers_left = self._get_running_containers().stdout.splitlines()
+            containers_left = self._get_running_containers()
             if containers_left:
                 console_print("[error]Some containers are still running. Marking stuff as terminated anyway.")
                 console_print(containers_left)

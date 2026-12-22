@@ -17,13 +17,23 @@
 
 from __future__ import annotations
 
+import contextlib
+import subprocess
+from multiprocessing.pool import Pool
+from unittest import mock
 from unittest.mock import patch
 
 import pytest
 from click import UsageError
 from click.testing import CliRunner
 
-from airflow_breeze.commands.testing_commands import airflowctl_integration_tests
+from airflow_breeze.commands.testing_commands import (
+    TimeoutHandler,
+    _run_tests_in_pool,
+    airflowctl_integration_tests,
+)
+from airflow_breeze.params.shell_params import ShellParams
+from airflow_breeze.utils.console import Output
 
 
 @pytest.fixture
@@ -93,3 +103,118 @@ def test_airflow_ctl_integration_tests_rejects_airflow_version_with_image_name(
             standalone_mode=False,
             catch_exceptions=False,
         )
+
+
+RUN_PROJECTS = {"breeze-airflow-test-core", "breeze-airflow-test-api"}
+# One line per running container, as `docker ps --format '{{.ID}} {{.Label "com.docker.compose.project"}}'`
+# prints them. Kind nodes carry no compose project label, so their label column is empty.
+DOCKER_PS_OUTPUT = "\n".join(
+    [
+        "aaa breeze-airflow-test-core",
+        "bbb breeze-airflow-test-api",
+        "ccc airflow-ingestion-stats",
+        "ddd ",
+        "eee breeze-airflow-test-core-other-run",
+    ]
+)
+
+
+def _docker_ps_result(stdout: str) -> subprocess.CompletedProcess:
+    return subprocess.CompletedProcess(args=["docker", "ps"], returncode=0, stdout=stdout, stderr="")
+
+
+def _killed_containers(mock_run_command: mock.MagicMock) -> list[tuple[str, list[str]]]:
+    killed = []
+    for call in mock_run_command.call_args_list:
+        cmd = call.args[0]
+        if cmd[:2] == ["docker", "kill"]:
+            killed.append((cmd[3], cmd[4:]))
+    return killed
+
+
+@pytest.fixture
+def handler() -> TimeoutHandler:
+    timeout_handler = TimeoutHandler(shell_params=ShellParams(), terminated_on_timeout_output_list=[False])
+    timeout_handler.set_compose_project_names(RUN_PROJECTS)
+    return timeout_handler
+
+
+@mock.patch.dict("os.environ", {"CI": "false"})
+@mock.patch("airflow_breeze.commands.testing_commands.sleep", autospec=True)
+@mock.patch("airflow_breeze.commands.testing_commands.run_command", autospec=True)
+def test_timeout_signals_only_containers_of_the_test_run(mock_run_command, mock_sleep, handler):
+    mock_run_command.side_effect = lambda cmd, **kwargs: _docker_ps_result(
+        DOCKER_PS_OUTPUT if cmd[:3] == ["docker", "ps", "--format"] else ""
+    )
+
+    handler.timeout_method(signum=None, frame=None)
+
+    assert _killed_containers(mock_run_command) == [
+        ("SIGTERM", ["aaa", "bbb"]),
+        ("SIGKILL", ["aaa", "bbb"]),
+    ]
+    assert handler.terminated_on_timeout_output_list == [True]
+
+
+@mock.patch.dict("os.environ", {"CI": "false"})
+@mock.patch("airflow_breeze.commands.testing_commands.sleep", autospec=True)
+@mock.patch("airflow_breeze.commands.testing_commands.run_command", autospec=True)
+def test_timeout_kills_only_containers_left_after_term(mock_run_command, mock_sleep, handler):
+    docker_ps_outputs = iter(
+        [DOCKER_PS_OUTPUT, "bbb breeze-airflow-test-api\nccc airflow-ingestion-stats", ""]
+    )
+    mock_run_command.side_effect = lambda cmd, **kwargs: _docker_ps_result(
+        next(docker_ps_outputs) if cmd[:3] == ["docker", "ps", "--format"] else ""
+    )
+
+    handler.timeout_method(signum=None, frame=None)
+
+    assert _killed_containers(mock_run_command) == [("SIGTERM", ["aaa", "bbb"]), ("SIGKILL", ["bbb"])]
+
+
+@pytest.mark.parametrize("compose_project_names", [set(), {"breeze-airflow-test-www"}])
+@mock.patch.dict("os.environ", {"CI": "false"})
+@mock.patch("airflow_breeze.commands.testing_commands.sleep", autospec=True)
+@mock.patch("airflow_breeze.commands.testing_commands.run_command", autospec=True)
+def test_timeout_sends_no_signal_without_containers_of_the_test_run(
+    mock_run_command, mock_sleep, handler, compose_project_names
+):
+    handler.set_compose_project_names(compose_project_names)
+    mock_run_command.side_effect = lambda cmd, **kwargs: _docker_ps_result(
+        DOCKER_PS_OUTPUT if cmd[:3] == ["docker", "ps", "--format"] else ""
+    )
+
+    handler.timeout_method(signum=None, frame=None)
+
+    assert _killed_containers(mock_run_command) == []
+    assert handler.terminated_on_timeout_output_list == [True]
+
+
+@mock.patch("airflow_breeze.commands.testing_commands.check_async_run_results", autospec=True)
+@mock.patch("airflow_breeze.commands.testing_commands.run_with_pool", autospec=True)
+def test_run_tests_in_pool_registers_compose_projects_with_timeout_handler(
+    mock_run_with_pool, mock_check_async_run_results, handler
+):
+    @contextlib.contextmanager
+    def fake_run_with_pool(all_params, **kwargs):
+        yield mock.MagicMock(spec=Pool), [mock.MagicMock(spec=Output) for _ in all_params]
+
+    mock_run_with_pool.side_effect = fake_run_with_pool
+
+    _run_tests_in_pool(
+        debug_resources=False,
+        extra_pytest_args=(),
+        include_success_outputs=False,
+        parallelism=2,
+        shell_params=ShellParams(project_name="breeze-wt-abc123"),
+        skip_cleanup=False,
+        skip_docker_compose_down=False,
+        test_timeout=60,
+        tests_to_run=["Core", "Providers[amazon]"],
+        handler=handler,
+    )
+
+    assert handler.compose_project_names == {
+        "breeze-wt-abc123-airflow-test-core",
+        "breeze-wt-abc123-airflow-test-providers_amazon",
+    }
