@@ -31,6 +31,7 @@ from __future__ import annotations
 import json
 from enum import Enum
 from typing import Any
+from urllib.parse import quote
 
 from requests import exceptions as requests_exceptions
 
@@ -83,6 +84,47 @@ def _merge_run_page(run: dict[str, Any], page: dict[str, Any]) -> None:
         entries = page.get(field)
         if entries:
             run[field] = [*run.get(field, []), *entries]
+
+
+PIPELINE_TERMINAL_UPDATE_STATES = frozenset({"COMPLETED", "FAILED", "CANCELED"})
+PIPELINE_ACTIVE_UPDATE_STATES = frozenset(
+    {
+        "QUEUED",
+        "CREATED",
+        "WAITING_FOR_RESOURCES",
+        "INITIALIZING",
+        "RESETTING",
+        "SETTING_UP_TABLES",
+        "RUNNING",
+        "STOPPING",
+    }
+)
+
+
+def _pipeline_update_payload(
+    full_refresh: bool,
+    refresh_selection: list[str] | None,
+    full_refresh_selection: list[str] | None,
+    validate_only: bool,
+) -> dict[str, Any]:
+    """Build the request body of POST /api/2.0/pipelines/{pipeline_id}/updates."""
+    payload: dict[str, Any] = {}
+    if full_refresh:
+        payload["full_refresh"] = True
+    if refresh_selection:
+        payload["refresh_selection"] = list(refresh_selection)
+    if full_refresh_selection:
+        payload["full_refresh_selection"] = list(full_refresh_selection)
+    if validate_only:
+        payload["validate_only"] = True
+    return payload
+
+
+def _extract_update_id(response: dict[str, Any]) -> str:
+    update_id = response.get("update_id")
+    if not isinstance(update_id, str) or not update_id:
+        raise AirflowException("Databricks did not return an update_id for the pipeline update.")
+    return update_id
 
 
 class RunLifeCycleState(Enum):
@@ -1066,3 +1108,98 @@ class DatabricksHook(BaseDatabricksHook):
 
     def get_openlineage_default_schema(self) -> str | None:
         return "default"
+
+    def start_pipeline_update(
+        self,
+        pipeline_id: str,
+        full_refresh: bool = False,
+        refresh_selection: list[str] | None = None,
+        full_refresh_selection: list[str] | None = None,
+        validate_only: bool = False,
+    ) -> str:
+        """
+        Start a new update of a Lakeflow Declarative Pipeline (formerly Delta Live Tables).
+
+        If the pipeline already has an active update, Databricks rejects the request and the
+        active update keeps running.
+
+        See: https://docs.databricks.com/api/workspace/pipelines/startupdate
+
+        :param pipeline_id: The ID of the pipeline.
+        :param full_refresh: If True, reset all tables before running the update.
+        :param refresh_selection: Tables to update without a full refresh.
+        :param full_refresh_selection: Tables to update with a full refresh.
+        :param validate_only: If True, only validate the pipeline source code without
+            materializing or publishing datasets.
+        :return: The ID of the update that was started.
+        """
+        response = self._do_api_call(
+            ("POST", f"2.0/pipelines/{quote(pipeline_id, safe='')}/updates"),
+            _pipeline_update_payload(full_refresh, refresh_selection, full_refresh_selection, validate_only),
+        )
+        return _extract_update_id(response)
+
+    async def a_start_pipeline_update(
+        self,
+        pipeline_id: str,
+        full_refresh: bool = False,
+        refresh_selection: list[str] | None = None,
+        full_refresh_selection: list[str] | None = None,
+        validate_only: bool = False,
+    ) -> str:
+        """Async version of :meth:`start_pipeline_update`."""
+        response = await self._a_do_api_call(
+            ("POST", f"2.0/pipelines/{quote(pipeline_id, safe='')}/updates"),
+            _pipeline_update_payload(full_refresh, refresh_selection, full_refresh_selection, validate_only),
+        )
+        return _extract_update_id(response)
+
+    def get_pipeline_update(self, pipeline_id: str, update_id: str) -> dict[str, Any]:
+        """
+        Get the details of a pipeline update, including its ``state``.
+
+        See: https://docs.databricks.com/api/workspace/pipelines/getupdate
+
+        :param pipeline_id: The ID of the pipeline.
+        :param update_id: The ID of the update.
+        :return: The ``update`` object returned by the API.
+        """
+        response = self._do_api_call(
+            ("GET", f"2.0/pipelines/{quote(pipeline_id, safe='')}/updates/{quote(update_id, safe='')}")
+        )
+        return response.get("update", response)
+
+    async def a_get_pipeline_update(self, pipeline_id: str, update_id: str) -> dict[str, Any]:
+        """Async version of :meth:`get_pipeline_update`."""
+        response = await self._a_do_api_call(
+            ("GET", f"2.0/pipelines/{quote(pipeline_id, safe='')}/updates/{quote(update_id, safe='')}")
+        )
+        return response.get("update", response)
+
+    def get_pipeline_update_state(self, pipeline_id: str, update_id: str) -> str:
+        """Return the ``state`` of a pipeline update."""
+        return str(self.get_pipeline_update(pipeline_id, update_id).get("state", ""))
+
+    async def a_get_pipeline_update_state(self, pipeline_id: str, update_id: str) -> str:
+        """Async version of :meth:`get_pipeline_update_state`."""
+        return str((await self.a_get_pipeline_update(pipeline_id, update_id)).get("state", ""))
+
+    def stop_pipeline(self, pipeline_id: str) -> None:
+        """
+        Stop a pipeline by canceling its active update. A no-op if there is no active update.
+
+        See: https://docs.databricks.com/api/workspace/pipelines/stop
+
+        :param pipeline_id: The ID of the pipeline to stop.
+        """
+        self._do_api_call(("POST", f"2.0/pipelines/{quote(pipeline_id, safe='')}/stop"), {})
+
+    async def a_stop_pipeline(self, pipeline_id: str) -> None:
+        """Async version of :meth:`stop_pipeline`."""
+        await self._a_do_api_call(("POST", f"2.0/pipelines/{quote(pipeline_id, safe='')}/stop"), {})
+
+    def get_pipeline_update_url(self, pipeline_id: str, update_id: str) -> str:
+        """Return the workspace URL of a pipeline update."""
+        schema = self.databricks_conn.schema or "https"
+        port = f":{self.databricks_conn.port}" if self.databricks_conn.port else ""
+        return f"{schema}://{self.host}{port}/pipelines/{pipeline_id}/updates/{update_id}"

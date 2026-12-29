@@ -131,6 +131,7 @@ integrations:
       - /docs/apache-airflow-providers-databricks/operators/genie.rst
       - /docs/apache-airflow-providers-databricks/operators/genie_operator.rst
       - /docs/apache-airflow-providers-databricks/operators/data_quality.rst
+      - /docs/apache-airflow-providers-databricks/operators/pipelines.rst
     logo: /docs/integration-logos/Databricks.png
     tags: [service]
   - integration-name: Databricks SQL
@@ -164,6 +165,7 @@ operators:
       - airflow.providers.databricks.operators.databricks
       - airflow.providers.databricks.operators.agent
       - airflow.providers.databricks.operators.data_quality
+      - airflow.providers.databricks.operators.pipelines
       - airflow.providers.databricks.operators.genie
   - integration-name: Databricks SQL
     python-modules:
@@ -211,6 +213,7 @@ triggers:
       - airflow.providers.databricks.triggers.agent
       - airflow.providers.databricks.triggers.genie
       - airflow.providers.databricks.triggers.data_quality
+      - airflow.providers.databricks.triggers.pipelines
 
 sensors:
   - integration-name: Databricks
@@ -218,6 +221,7 @@ sensors:
       - airflow.providers.databricks.sensors.databricks
       - airflow.providers.databricks.sensors.databricks_sql
       - airflow.providers.databricks.sensors.databricks_partition
+      - airflow.providers.databricks.sensors.pipelines
 
 toolsets:
   - integration-name: Databricks Unity Gateway
