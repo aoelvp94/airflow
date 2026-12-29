@@ -117,3 +117,7 @@ class DatabricksUnityMCPTransportError(DatabricksUnityMCPError):
     When this interrupts a tool call, the tool may or may not have run, so the call is not
     retried automatically.
     """
+
+
+class DatabricksVolumeTransferError(AirflowException):
+    """Raised when a file transfer to or from a Unity Catalog volume fails."""

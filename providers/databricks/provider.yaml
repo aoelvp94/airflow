@@ -140,6 +140,7 @@ integrations:
       - /docs/apache-airflow-providers-databricks/operators/sql_statements.rst
       - /docs/apache-airflow-providers-databricks/operators/warehouse.rst
       - /docs/apache-airflow-providers-databricks/operators/copy_into.rst
+      - /docs/apache-airflow-providers-databricks/operators/volume_transfer.rst
       - /docs/apache-airflow-providers-databricks/operators/delta_table_producer.rst
     tags: [service]
   - integration-name: Databricks Repos
@@ -200,6 +201,7 @@ hooks:
       - airflow.providers.databricks.hooks.data_quality
       - airflow.providers.databricks.hooks.genie
       - airflow.providers.databricks.hooks.model_serving
+      - airflow.providers.databricks.hooks.files
   - integration-name: Databricks SQL
     python-modules:
       - airflow.providers.databricks.hooks.databricks_sql
@@ -218,6 +220,7 @@ sensors:
       - airflow.providers.databricks.sensors.databricks
       - airflow.providers.databricks.sensors.databricks_sql
       - airflow.providers.databricks.sensors.databricks_partition
+      - airflow.providers.databricks.sensors.volume
 
 toolsets:
   - integration-name: Databricks Unity Gateway
@@ -274,3 +277,13 @@ plugins:
 
 extra-links:
   - airflow.providers.databricks.operators.databricks.DatabricksJobRunLink
+
+transfers:
+  - source-integration-name: Local
+    target-integration-name: Databricks
+    how-to-guide: /docs/apache-airflow-providers-databricks/operators/volume_transfer.rst
+    python-module: airflow.providers.databricks.transfers.volume
+  - source-integration-name: Databricks
+    target-integration-name: Local
+    how-to-guide: /docs/apache-airflow-providers-databricks/operators/volume_transfer.rst
+    python-module: airflow.providers.databricks.transfers.volume
