@@ -265,5 +265,17 @@ class DatabricksPipelineUpdateOperator(ResumableJobMixin, BaseOperator):
     def on_kill(self) -> None:
         if self._active_update is not None:
             ref = self._active_update
+            # ``stop`` cancels whichever update is active on the pipeline. Only stop it while the
+            # update started by this task is still active, so a newer update started by someone
+            # else is not canceled, matching ``DatabricksPipelineUpdateTrigger.on_kill``.
+            state = self.hook.get_pipeline_update_state(ref["pipeline_id"], ref["update_id"])
+            if state in PIPELINE_TERMINAL_UPDATE_STATES:
+                self.log.info(
+                    "Pipeline %s update %s is already %s; not stopping the pipeline.",
+                    ref["pipeline_id"],
+                    ref["update_id"],
+                    state,
+                )
+                return
             self.log.info("Stopping pipeline %s (update %s).", ref["pipeline_id"], ref["update_id"])
             self.hook.stop_pipeline(ref["pipeline_id"])

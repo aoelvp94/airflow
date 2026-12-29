@@ -145,14 +145,26 @@ class TestDatabricksPipelineUpdateOperator:
         with pytest.raises(DatabricksPipelineError, match="Invalid event"):
             op.execute_complete(context, None, **deferred.value.kwargs)
 
+    @mock.patch(f"{HOOK}.get_pipeline_update_state", autospec=True)
     @mock.patch(f"{HOOK}.stop_pipeline", autospec=True)
-    def test_on_kill_stops_active_pipeline(self, stop):
+    def test_on_kill_stops_active_pipeline(self, stop, get_state):
+        get_state.return_value = "RUNNING"
         op = DatabricksPipelineUpdateOperator(task_id="update", pipeline_id=PIPELINE_ID)
         op.on_kill()
         stop.assert_not_called()
         op._active_update = {"pipeline_id": PIPELINE_ID, "update_id": UPDATE_ID}
         op.on_kill()
         stop.assert_called_once_with(mock.ANY, PIPELINE_ID)
+
+    @pytest.mark.parametrize("state", ["COMPLETED", "FAILED", "CANCELED"])
+    @mock.patch(f"{HOOK}.get_pipeline_update_state", autospec=True)
+    @mock.patch(f"{HOOK}.stop_pipeline", autospec=True)
+    def test_on_kill_does_not_stop_pipeline_when_update_is_terminal(self, stop, get_state, state):
+        get_state.return_value = state
+        op = DatabricksPipelineUpdateOperator(task_id="update", pipeline_id=PIPELINE_ID)
+        op._active_update = {"pipeline_id": PIPELINE_ID, "update_id": UPDATE_ID}
+        op.on_kill()
+        stop.assert_not_called()
 
 
 class TestDatabricksPipelineUpdateSensor:
