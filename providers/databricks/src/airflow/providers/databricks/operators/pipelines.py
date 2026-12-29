@@ -178,7 +178,7 @@ class DatabricksPipelineUpdateOperator(ResumableJobMixin, BaseOperator):
     def execute(self, context: Context) -> str:
         return self.execute_resumable(context)
 
-    def submit_job(self, context: Context) -> dict[str, str]:
+    def submit_job(self, context: Context) -> dict[str, Any]:
         pipeline_id = self._resolve_pipeline_id()
         update_id = self.hook.start_pipeline_update(
             pipeline_id,
@@ -202,7 +202,7 @@ class DatabricksPipelineUpdateOperator(ResumableJobMixin, BaseOperator):
     def is_job_succeeded(self, status: str) -> bool:
         return status == "COMPLETED"
 
-    def poll_until_complete(self, external_id: Any, context: Context) -> str:
+    def poll_until_complete(self, external_id: Any, context: Context) -> Any:
         ref = dict(external_id)
         # On a durable reconnect submit_job did not run, so publish the IDs here as well.
         if self._active_update is None:
