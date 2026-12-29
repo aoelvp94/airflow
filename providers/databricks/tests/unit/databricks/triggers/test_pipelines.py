@@ -17,6 +17,8 @@
 # under the License.
 from __future__ import annotations
 
+from unittest import mock
+
 import pytest
 
 from airflow.providers.databricks.hooks.databricks import DatabricksHook
@@ -66,3 +68,49 @@ async def test_on_kill(hook, cancel_on_kill, state, stopped):
     hook.a_get_pipeline_update_state.return_value = state
     await _trigger(cancel_on_kill=cancel_on_kill).on_kill()
     assert hook.a_stop_pipeline.await_count == int(stopped)
+
+
+class _SessionAwareHook(DatabricksHook):
+    """Real hook whose async API calls fail like aiohttp does when no session was opened."""
+
+    def __init__(self, state: str) -> None:
+        super().__init__("databricks_default", caller="test")
+        self.state = state
+        self.calls: list[tuple[str, str]] = []
+
+    async def _a_do_api_call(self, endpoint_info, json=None, wrap_http_errors=True):
+        # The real implementation issues the request through ``self._session``.
+        assert self._session is not None
+        method, endpoint = endpoint_info
+        self.calls.append((method, endpoint))
+        if method == "GET":
+            return {"update": {"update_id": "update-1", "state": self.state}}
+        return {}
+
+
+class TestOnKillWithRealHook:
+    """``on_kill`` runs on a fresh hook, so it must open the hook's async session itself."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("cancel_on_kill", "state", "expected_calls"),
+        [
+            (
+                True,
+                "RUNNING",
+                [
+                    ("GET", "2.0/pipelines/pipeline-1/updates/update-1"),
+                    ("POST", "2.0/pipelines/pipeline-1/stop"),
+                ],
+            ),
+            (True, "COMPLETED", [("GET", "2.0/pipelines/pipeline-1/updates/update-1")]),
+            (False, "RUNNING", []),
+        ],
+    )
+    async def test_on_kill_opens_async_session(self, cancel_on_kill, state, expected_calls):
+        hook = _SessionAwareHook(state)
+        with mock.patch(HOOK, return_value=hook):
+            await _trigger(cancel_on_kill=cancel_on_kill).on_kill()
+        assert hook.calls == expected_calls
+        # The session opened for the kill is closed again.
+        assert getattr(hook, "_session", None) is None
