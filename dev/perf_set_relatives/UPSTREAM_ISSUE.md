@@ -1,3 +1,18 @@
+<!-- START doctoc generated TOC please keep comment here to allow auto update -->
+<!-- DON'T EDIT THIS SECTION, INSTEAD RE-RUN doctoc TO UPDATE -->
+**Table of Contents**  *generated with [DocToc](https://github.com/thlorenz/doctoc)*
+
+- [Draft: upstream GitHub issue (do not post from this agent)](#draft-upstream-github-issue-do-not-post-from-this-agent)
+  - [Body](#body)
+
+<!-- END doctoc generated TOC please keep comment here to allow auto update -->
+ TODO: This license is not consistent with the license used in the project.
+       Delete the inconsistent license and above line and rerun pre-commit to insert a good license.
+ TODO: This license is not consistent with the license used in the project.
+       Delete the inconsistent license and above line and rerun pre-commit to insert a good license.
+ TODO: This license is not consistent with the license used in the project.
+       Delete the inconsistent license and above line and rerun pre-commit to insert a good license.
+
 <!--
  Licensed to the Apache Software Foundation (ASF) under one
  or more contributor license agreements.  See the NOTICE file
@@ -17,18 +32,11 @@
  under the License.
  -->
 
-<!-- START doctoc generated TOC please keep comment here to allow auto update -->
-<!-- DON'T EDIT THIS SECTION, INSTEAD RE-RUN doctoc TO UPDATE -->
-**Table of Contents**  *generated with [DocToc](https://github.com/thlorenz/doctoc)*
-
-- [Draft: upstream GitHub issue (do not post from this agent)](#draft-upstream-github-issue-do-not-post-from-this-agent)
-  - [Body](#body)
-
-<!-- END doctoc generated TOC please keep comment here to allow auto update -->
-
 # Draft: upstream GitHub issue (do not post from this agent)
 
 **Status:** draft only — do **not** open on `apache/airflow` until a human posts it.
+
+**Before posting:** open PR [#79350](https://github.com/apache/airflow/pull/79350) already fixes this hotspot. Prefer adding Round 2 measurements there over a duplicate issue.
 
 **Suggested title:** Task dependency wiring is O(E·N) because `DAG.__hash__` includes all `task_ids`
 
@@ -36,23 +44,18 @@
 
 ### Apache Airflow version
 
-`main` @ `a45e43ba8be5ae5313afc80256e20b42b66ae069` (also observed on Airflow 3.3.2 elsewhere)
+- `main` @ `a45e43ba8be5ae5313afc80256e20b42b66ae069`
+- Also **Airflow 3.4.1 / task-sdk 1.4.1**
 
 ### What happened
 
-Wiring dependencies on a large Dag (`a >> b`, `chain()`, `cross_downstream`, TaskGroup edges, Labels, TaskFlow/`XComArg` edges) gets dramatically slower as the Dag grows. Profiling shows each edge goes through `DAGNode._set_relatives`, which builds:
+Wiring dependencies on a large Dag gets dramatically slower as the Dag grows. Each edge goes through `DAGNode._set_relatives`, which built `set[DAG]`, calling `DAG.__hash__` (includes all `task_ids`). Each edge is O(N); E edges are O(E·N).
 
-```python
-dags: set[DAG] = {task.dag for task in [*self.roots, *task_list] if task.has_dag() and task.dag}
-```
-
-Putting a `DAG` into a `set` calls `DAG.__hash__`. That hash includes the `task_ids` property (`list(self.task_dict)`), so each edge is O(N) in the number of tasks already on the Dag. Wiring E edges is O(E·N).
-
-This shows up for large generated Dags (for example astronomer-cosmos / dbt model graphs) during DagBag / Dag processor parse and any worker path that re-imports the Dag file.
+Affects DagBag / Dag processor parse and workers that re-import the Dag file.
 
 ### What you think should happen
 
-Same-Dag checks when setting relatives should be O(1) per edge (object identity), matching how `TaskGroup` already compares Dags with `is`.
+Same-Dag checks should be O(1) per edge (identity), as `TaskGroup` already does. #79350 uses identity-dedupe with a `set` fallback for equal-by-value distinct objects.
 
 ### How to reproduce
 
@@ -70,21 +73,22 @@ with DAG("repro", schedule=None, start_date=None) as dag:
     print("wire_s", time.perf_counter() - t0)
 ```
 
-On the machine below, mean wire time was **4.85 s** before the identity fix and **0.05 s** after (n=3). Instrumenting `DAG.__hash__` counted **19998** calls during wiring for N=10000 (≈ 2·(N−1)).
+### Measured numbers (4 vCPU Xeon; Round 2 n=10 medians unless noted)
 
-Full tables (chain / fan-out / `chain()` / `cross_downstream` / Labels / Dag file import) are in the linked PR / `dev/perf_set_relatives/RESULTS.md` on the contributor fork.
+| n (chain wire) | before | after |
+| ---: | ---: | ---: |
+| 100 | 0.00184 s | 0.00058 s |
+| 10000 | 5.77 s | 0.060 s |
+| 20000 | 29.09 s (n=3) | 0.123 s |
 
-### Operating System / environment used for numbers
-
-- Linux 6.12.120+, 4 vCPU, Intel Xeon
-- Python 3.12.3
-- Workspace Task SDK 1.5.0 / Airflow 3.5.0 meta on the commit above
+DagBag n=10000: **6.89 s → 1.60 s** median. 3.4.1 chain 10000: **5.64 s → 0.059 s**. Hash calls n=10000: **19998 → 0**.
 
 ### Anything else
 
-- `TaskGroup` already uses identity (`self.dag is not task.dag`) when adding children; only `_set_relatives` used the hashing `set`.
-- Serialization does not call `DAG.__hash__` for this; the win is on parse / module exec (Dag processor and workers that re-import the file).
-- No newsfragment expected: performance bugfix without user-facing API/behavior change beyond speed.
+- Serialization fingerprints byte-identical before/after for generated Dags.
+- Task SDK defs/bases/api: same 4 pre-existing failures before/after.
+- Dropping `task_ids` from `__hash__` is not the right primary fix (breaks value equality).
+- Labels: `area:task-sdk`, `affected_version:3.4`.
 
 ---
 

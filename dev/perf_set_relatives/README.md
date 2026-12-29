@@ -32,12 +32,16 @@ bug. **Not** intended to land upstream as-is.
 
 | File | Purpose |
 | --- | --- |
-| `bench_set_relatives.py` | Standalone microbench (run with `uv run --project task-sdk`) |
-| `RESULTS.md` | Measured before/after tables on `main` |
-| `UPSTREAM_ISSUE.md` | Draft GitHub issue body (do not auto-post) |
-| `UPSTREAM_PR.md` | Draft PR title/body (do not auto-open against apache/airflow) |
+| `bench_set_relatives.py` | Round 1 microbench |
+| `bench_round2.py` | Round 2 stats (median/min/max/stdev, small+large sizes) |
+| `edge_cases.py` | Scripted semantic + serialization checks |
+| `RESULTS.md` | Measured tables (Round 1 + Round 2) |
+| `REVIEW_FAQ.md` | Likely review questions + suggested replies |
+| `UPSTREAM_ISSUE.md` / `UPSTREAM_PR.md` | Drafts only — do not auto-post to apache/airflow |
+
+**Overlap:** upstream [#79350](https://github.com/apache/airflow/pull/79350) already targets this fix.
 
 ```shell
-uv run --project task-sdk python dev/perf_set_relatives/bench_set_relatives.py \
-  --sizes 500,2000,5000,10000 --label after
+uv run --project task-sdk python dev/perf_set_relatives/bench_round2.py --label after --runs 10
+uv run --project task-sdk python dev/perf_set_relatives/edge_cases.py
 ```

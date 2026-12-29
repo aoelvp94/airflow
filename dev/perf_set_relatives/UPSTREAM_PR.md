@@ -30,39 +30,40 @@
 
 **Status:** draft only — push is on the contributor fork; do **not** open a PR against `apache/airflow` from this agent.
 
+**Coordination:** prefer collaborating on / reviewing [#79350](https://github.com/apache/airflow/pull/79350) instead of opening a competing PR. That PR uses identity-dedupe + `set` fallback (keeps equal-by-value `deepcopy` wiring). This fork uses pure `is` (stricter). See `REVIEW_FAQ.md`.
+
 **Suggested title:** Speed up dependency wiring by comparing Dags by identity
 
 **Suggested base:** `main`
 
 ## PR body (paste into GitHub)
 
-Wiring large Dags was dominated by `DAGNode._set_relatives` inserting `DAG` objects into a `set`. That called `DAG.__hash__`, which includes every `task_id`, so each `a >> b` was O(N) and E edges were O(E·N). Compare Dags with `is` instead (same pattern as `TaskGroup`), keeping the multi-Dag `RuntimeError` and orphan-task attachment behaviour.
+Wiring large Dags was dominated by `DAGNode._set_relatives` inserting `DAG` objects into a `set`, which called `DAG.__hash__` (includes every `task_id`). Each edge was O(N). Compare Dags by identity (as `TaskGroup` already does).
 
-### Why
+### Numbers (4 vCPU Xeon; Round 2 medians n=10 unless noted)
 
-Large generated Dags (Cosmos-style graphs, long chains, dense fan-outs) spent seconds in dependency wiring during Dag file parse. cProfile on `main` showed `DAG.__hash__` / `task_ids` as the hot path inside `_set_relatives`.
+| Scenario | before | after |
+| --- | ---: | ---: |
+| chain wire n=10000 | 5.77 s | 0.060 s |
+| chain wire n=20000 | 29.09 s (n=3) | 0.123 s |
+| DagBag n=10000 | 6.89 s | 1.60 s |
+| Airflow 3.4.1 chain n=10000 | 5.64 s | 0.059 s |
+| `DAG.__hash__` calls (chain 10k) | 19998 | 0 |
 
-### Numbers (Intel Xeon, 4 vCPU, Python 3.12.3, commit `a45e43ba8b`, n=3)
-
-| Scenario | n / edges | before mean | after mean |
-| --- | ---: | ---: | ---: |
-| `a >> b` chain wire | 10000 / 9999 | 4.8486 s | 0.0465 s |
-| fan-out wire | 10000 / 19996 | 6.1980 s | 0.0788 s |
-| `chain()` wire | 10000 / 9999 | 5.5119 s | 0.0589 s |
-| Dag file import (construct+wire) | 10000 | 6.9690 s | 1.3557 s |
-| `DAG.__hash__` calls during chain wire | 10000 | 19998 | 0 |
+Small Dags (10/50/100 tasks): no regression. Python 3.11–3.13 all benefit; 3.10 unsupported by Task SDK on main.
 
 ### Tests
 
-- Regression: multi-Dag `RuntimeError`, orphan attach both directions, and a guard that `DAG.__hash__` is not called while wiring (including `Label` edges).
-- Ran Task SDK suites covering node / mixins / taskgroup / xcom_arg / mappedoperator / setup-teardown / dag / operator dependency helpers: **395 passed** (+ focused operator/node selection **13 passed**).
-- `prek run --files` on the changed files: **passed**.
+- Regression + `__hash__` guard; edge-case script 10/10; serialization fingerprints identical before/after.
+- Task SDK defs/bases/api: **2365 passed** after vs **2361** before (+4 new tests); **same 4** pre-existing env failures.
+- After fix, cProfile shows operator construction dominates; wiring is linear.
 
 ### Newsfragment
 
-Not added. This is a performance fix with unchanged public behaviour (same errors and attach semantics). Per contributing docs, ordinary bug fixes / improvements do not get a significant newsfragment.
+Not added (perf bugfix, no API change).
 
-related: *(link issue after a human opens it)*
+related: #79350
+
 
 ---
 
