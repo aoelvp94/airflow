@@ -24,7 +24,12 @@ from collections.abc import Sequence
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
-from airflow.providers.common.compat.sdk import AirflowException, BaseOperator, ResumableJobMixin, conf
+from airflow.providers.common.compat.sdk import BaseOperator, ResumableJobMixin, conf
+from airflow.providers.databricks.exceptions import (
+    DatabricksPipelineError,
+    DatabricksPipelineUpdateFailedError,
+    DatabricksPipelineUpdateTimeout,
+)
 from airflow.providers.databricks.hooks.databricks import (
     PIPELINE_ACTIVE_UPDATE_STATES,
     PIPELINE_TERMINAL_UPDATE_STATES,
@@ -112,9 +117,9 @@ class DatabricksPipelineUpdateOperator(ResumableJobMixin, BaseOperator):
         durable: bool | None = None,
         **kwargs,
     ) -> None:
-        if pipeline_id and pipeline_name:
+        if pipeline_id is not None and pipeline_name is not None:
             raise ValueError("pipeline_id and pipeline_name are mutually exclusive.")
-        if not pipeline_id and not pipeline_name:
+        if pipeline_id is None and pipeline_name is None:
             raise ValueError("Either pipeline_id or pipeline_name must be provided.")
         if durable is not None:
             kwargs["durable"] = durable
@@ -150,7 +155,7 @@ class DatabricksPipelineUpdateOperator(ResumableJobMixin, BaseOperator):
             return self.pipeline_id
         pipeline_id = self.hook.find_pipeline_id_by_name(self.pipeline_name)  # type: ignore[arg-type]
         if not pipeline_id:
-            raise AirflowException(f"Pipeline with name {self.pipeline_name} was not found.")
+            raise DatabricksPipelineError(f"Pipeline with name {self.pipeline_name} was not found.")
         return pipeline_id
 
     def _push_update_xcoms(self, context: Context, ref: dict[str, str]) -> None:
@@ -168,9 +173,7 @@ class DatabricksPipelineUpdateOperator(ResumableJobMixin, BaseOperator):
                 "Pipeline %s update %s completed successfully.", ref["pipeline_id"], ref["update_id"]
             )
             return
-        raise AirflowException(
-            f"Pipeline {ref['pipeline_id']} update {ref['update_id']} finished in state {state}."
-        )
+        raise DatabricksPipelineUpdateFailedError(ref["pipeline_id"], ref["update_id"], state)
 
     def execute(self, context: Context) -> str:
         return self.execute_resumable(context)
@@ -229,7 +232,7 @@ class DatabricksPipelineUpdateOperator(ResumableJobMixin, BaseOperator):
                 if time.monotonic() >= deadline:
                     self.log.info("Stopping pipeline %s after %s seconds.", ref["pipeline_id"], self.timeout)
                     self.hook.stop_pipeline(ref["pipeline_id"])
-                    raise AirflowException(
+                    raise DatabricksPipelineUpdateTimeout(
                         f"Pipeline {ref['pipeline_id']} update {ref['update_id']} did not finish within "
                         f"{self.timeout} seconds; the pipeline was stopped."
                     )
@@ -255,7 +258,7 @@ class DatabricksPipelineUpdateOperator(ResumableJobMixin, BaseOperator):
         self, context: Context, event: dict[str, Any] | None = None, *, ref: dict[str, str]
     ) -> str:
         if not event or event.get("update_id") != ref["update_id"]:
-            raise AirflowException("Invalid event for the pipeline update.")
+            raise DatabricksPipelineError("Invalid event for the pipeline update.")
         self._check_terminal_state(ref, str(event.get("state")))
         return ref["update_id"]
 

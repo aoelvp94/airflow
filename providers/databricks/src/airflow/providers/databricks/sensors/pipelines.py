@@ -23,7 +23,11 @@ from collections.abc import Sequence
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
-from airflow.providers.common.compat.sdk import AirflowException, BaseSensorOperator, conf
+from airflow.providers.common.compat.sdk import BaseSensorOperator, conf
+from airflow.providers.databricks.exceptions import (
+    DatabricksPipelineError,
+    DatabricksPipelineUpdateFailedError,
+)
 from airflow.providers.databricks.hooks.databricks import PIPELINE_TERMINAL_UPDATE_STATES, DatabricksHook
 from airflow.providers.databricks.triggers.pipelines import DatabricksPipelineUpdateTrigger
 
@@ -77,9 +81,7 @@ class DatabricksPipelineUpdateSensor(BaseSensorOperator):
             return False
         if state == "COMPLETED":
             return True
-        raise AirflowException(
-            f"Pipeline {self.pipeline_id} update {self.update_id} finished in state {state}."
-        )
+        raise DatabricksPipelineUpdateFailedError(self.pipeline_id, self.update_id, state)
 
     def execute(self, context: Context) -> None:
         if not self.deferrable:
@@ -102,5 +104,5 @@ class DatabricksPipelineUpdateSensor(BaseSensorOperator):
 
     def execute_complete(self, context: Context, event: dict[str, Any] | None = None) -> None:
         if not event:
-            raise AirflowException("Invalid event for the pipeline update.")
+            raise DatabricksPipelineError("Invalid event for the pipeline update.")
         self._check_state(str(event.get("state")))

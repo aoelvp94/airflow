@@ -17,10 +17,9 @@
 # under the License.
 from __future__ import annotations
 
-from unittest import mock
-
 import pytest
 
+from airflow.providers.databricks.hooks.databricks import DatabricksHook
 from airflow.providers.databricks.triggers.pipelines import DatabricksPipelineUpdateTrigger
 
 HOOK = "airflow.providers.databricks.triggers.pipelines.DatabricksHook"
@@ -39,14 +38,18 @@ def test_serialize_roundtrip():
     assert DatabricksPipelineUpdateTrigger(**kwargs).serialize() == (path, kwargs)
 
 
+@pytest.fixture
+def hook(mocker):
+    instance = mocker.MagicMock(spec=DatabricksHook)
+    instance.__aenter__.return_value = instance
+    mocker.patch(HOOK, autospec=True, return_value=instance)
+    return instance
+
+
 @pytest.mark.asyncio
-@mock.patch("airflow.providers.databricks.triggers.pipelines.asyncio.sleep")
-@mock.patch(HOOK)
-async def test_run_yields_terminal_state(hook_cls, sleep):
-    hook = hook_cls.return_value
-    hook.__aenter__ = mock.AsyncMock(return_value=hook)
-    hook.__aexit__ = mock.AsyncMock(return_value=None)
-    hook.a_get_pipeline_update_state = mock.AsyncMock(side_effect=["RUNNING", "COMPLETED"])
+async def test_run_yields_terminal_state(hook, mocker):
+    sleep = mocker.patch("airflow.providers.databricks.triggers.pipelines.asyncio.sleep", autospec=True)
+    hook.a_get_pipeline_update_state.side_effect = ["RUNNING", "COMPLETED"]
     events = [event async for event in _trigger().run()]
     assert [e.payload for e in events] == [
         {"pipeline_id": "pipeline-1", "update_id": "update-1", "state": "COMPLETED"}
@@ -59,10 +62,7 @@ async def test_run_yields_terminal_state(hook_cls, sleep):
     ("cancel_on_kill", "state", "stopped"),
     [(True, "RUNNING", True), (True, "COMPLETED", False), (False, "RUNNING", False)],
 )
-@mock.patch(HOOK)
-async def test_on_kill(hook_cls, cancel_on_kill, state, stopped):
-    hook = hook_cls.return_value
-    hook.a_get_pipeline_update_state = mock.AsyncMock(return_value=state)
-    hook.a_stop_pipeline = mock.AsyncMock()
+async def test_on_kill(hook, cancel_on_kill, state, stopped):
+    hook.a_get_pipeline_update_state.return_value = state
     await _trigger(cancel_on_kill=cancel_on_kill).on_kill()
     assert hook.a_stop_pipeline.await_count == int(stopped)

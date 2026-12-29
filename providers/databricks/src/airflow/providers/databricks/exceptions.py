@@ -117,3 +117,21 @@ class DatabricksUnityMCPTransportError(DatabricksUnityMCPError):
     When this interrupts a tool call, the tool may or may not have run, so the call is not
     retried automatically.
     """
+
+
+class DatabricksPipelineError(AirflowException):
+    """Raised when a Lakeflow Declarative Pipeline operation fails."""
+
+
+class DatabricksPipelineUpdateFailedError(DatabricksPipelineError):
+    """Raised when a pipeline update finishes in the FAILED or CANCELED state."""
+
+    def __init__(self, pipeline_id: str, update_id: str, state: str) -> None:
+        super().__init__(f"Pipeline {pipeline_id} update {update_id} finished in state {state}.")
+        self.pipeline_id = pipeline_id
+        self.update_id = update_id
+        self.state = state
+
+
+class DatabricksPipelineUpdateTimeout(DatabricksPipelineError):
+    """Raised when waiting for a pipeline update times out."""

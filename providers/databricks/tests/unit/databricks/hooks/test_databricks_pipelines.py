@@ -21,7 +21,7 @@ from unittest import mock
 
 import pytest
 
-from airflow.providers.common.compat.sdk import AirflowException
+from airflow.providers.databricks.exceptions import DatabricksApiError
 from airflow.providers.databricks.hooks.databricks import DatabricksHook
 
 PIPELINE_ID = "pipeline-1"
@@ -51,7 +51,7 @@ class TestDatabricksHookPipelineUpdates:
     @mock.patch.object(DatabricksHook, "_do_api_call", autospec=True)
     def test_start_pipeline_update_without_update_id(self, api):
         api.return_value = {}
-        with pytest.raises(AirflowException, match="update_id"):
+        with pytest.raises(DatabricksApiError, match="update_id"):
             DatabricksHook("databricks_default").start_pipeline_update(PIPELINE_ID)
 
     @mock.patch.object(DatabricksHook, "_a_do_api_call", autospec=True)

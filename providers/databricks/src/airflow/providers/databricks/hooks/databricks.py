@@ -37,6 +37,7 @@ from requests import exceptions as requests_exceptions
 
 from airflow.providers.common.compat.sdk import AirflowException
 from airflow.providers.common.sql.hooks.lineage import send_sql_hook_lineage
+from airflow.providers.databricks.exceptions import DatabricksApiError
 from airflow.providers.databricks.hooks.databricks_base import BaseDatabricksHook
 
 GET_CLUSTER_ENDPOINT = ("GET", "2.1/clusters/get")
@@ -123,7 +124,7 @@ def _pipeline_update_payload(
 def _extract_update_id(response: dict[str, Any]) -> str:
     update_id = response.get("update_id")
     if not isinstance(update_id, str) or not update_id:
-        raise AirflowException("Databricks did not return an update_id for the pipeline update.")
+        raise DatabricksApiError("Databricks did not return an update_id for the pipeline update.")
     return update_id
 
 
