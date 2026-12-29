@@ -109,15 +109,24 @@ class DAGNode(GenericDAGNode["DAG", "Operator", "TaskGroup"], DependencyMixin, m
                     )
                 task_list.append(task)
 
-        # relationships can only be set if the tasks share a single Dag. Tasks
+        # Relationships can only be set if the tasks share a single Dag. Tasks
         # without a Dag are assigned to that Dag.
-        dags: set[DAG] = {task.dag for task in [*self.roots, *task_list] if task.has_dag() and task.dag}
+        #
+        # Compare Dag objects by identity. Putting them in a ``set`` would call
+        # ``DAG.__hash__``, which includes ``task_ids`` and is therefore O(N) in
+        # the number of tasks already on the Dag — making each ``a >> b`` O(N)
+        # and wiring a Dag with E edges O(E*N).
+        dag: DAG | None = None
+        for task in (*self.roots, *task_list):
+            if not (task.has_dag() and task.dag):
+                continue
+            if dag is not None and task.dag is not dag:
+                raise RuntimeError(
+                    f"Tried to set relationships between tasks in more than one Dag: {{{dag}, {task.dag}}}"
+                )
+            dag = task.dag
 
-        if len(dags) > 1:
-            raise RuntimeError(f"Tried to set relationships between tasks in more than one Dag: {dags}")
-        if len(dags) == 1:
-            dag = dags.pop()
-        else:
+        if dag is None:
             raise ValueError(
                 "Tried to create relationships between tasks that don't have Dags yet. "
                 f"Set the Dag for at least one task and try again: {[self, *task_list]}"
