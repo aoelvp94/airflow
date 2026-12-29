@@ -79,10 +79,12 @@ class DatabricksPipelineUpdateTrigger(BaseTrigger):
         if not self.cancel_on_kill:
             return
         hook = DatabricksHook(self.databricks_conn_id, caller=type(self).__name__)
-        state = await hook.a_get_pipeline_update_state(self.pipeline_id, self.update_id)
-        if state not in PIPELINE_TERMINAL_UPDATE_STATES:
-            self.log.info("Stopping pipeline %s (update %s).", self.pipeline_id, self.update_id)
-            await hook.a_stop_pipeline(self.pipeline_id)
+        # The async hook methods need the aiohttp session that ``async with hook`` opens.
+        async with hook:
+            state = await hook.a_get_pipeline_update_state(self.pipeline_id, self.update_id)
+            if state not in PIPELINE_TERMINAL_UPDATE_STATES:
+                self.log.info("Stopping pipeline %s (update %s).", self.pipeline_id, self.update_id)
+                await hook.a_stop_pipeline(self.pipeline_id)
 
     async def run(self) -> AsyncIterator[TriggerEvent]:
         hook = DatabricksHook(self.databricks_conn_id, caller=type(self).__name__)
