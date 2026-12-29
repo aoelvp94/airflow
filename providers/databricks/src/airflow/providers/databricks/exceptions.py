@@ -135,3 +135,7 @@ class DatabricksPipelineUpdateFailedError(DatabricksPipelineError):
 
 class DatabricksPipelineUpdateTimeout(DatabricksPipelineError):
     """Raised when waiting for a pipeline update times out."""
+
+
+class DatabricksVolumeTransferError(AirflowException):
+    """Raised when a file transfer to or from a Unity Catalog volume fails."""
