@@ -27,25 +27,18 @@
 
 # Fork-only: `_set_relatives` performance notes
 
-Research and contribution drafts for the Task SDK Dag-hashing wiring
-bug. **Not** intended to land upstream as-is.
+Measurement notes and scripts for Task SDK Dag dependency-wiring cost.
 
 | File | Purpose |
 | --- | --- |
-| `bench_set_relatives.py` | Round 1 microbench |
-| `bench_round2.py` | Round 2 stats (median/min/max/stdev, small+large sizes) |
-| `bench_pr79350.py` | Independent before/after benches for the open upstream PR |
-| `edge_cases.py` | Scripted semantic + serialization checks |
-| `RESULTS.md` | Measured tables (Round 1 + Round 2, identity-only fix) |
-| `PR79350_RESULTS.md` | Numbers for the open upstream PR's actual head (+ 3.4.1 / Cosmos) |
-| `REVIEW_FAQ.md` | Likely review questions + suggested replies |
-| `UPSTREAM_ISSUE.md` / `UPSTREAM_PR.md` | Drafts only — do not auto-post to apache/airflow |
-
-**Overlap:** upstream [#79350](https://github.com/apache/airflow/pull/79350) already targets this fix.
-Use `PR79350_RESULTS.md` when commenting on that PR (human posts only).
+| `PR79350_RESULTS.md` | Independent timings for the open upstream speedup PR (merge-base, release tag, Cosmos) |
+| `RESULTS.md` | Timings for a local identity-check experiment on `_set_relatives` |
+| `bench_pr79350.py` | Before/after microbench used for the open upstream PR measurements |
+| `bench_set_relatives.py` | General wiring microbench (chain, fan shapes, Labels, Dag file import) |
+| `edge_cases.py` | Scripted semantic and serialization checks |
 
 ```shell
-uv run --project task-sdk python dev/perf_set_relatives/bench_round2.py --label after --runs 10
+uv run --project task-sdk python dev/perf_set_relatives/bench_set_relatives.py --label after
 uv run --project task-sdk python dev/perf_set_relatives/bench_pr79350.py --label after --runs 10
 uv run --project task-sdk python dev/perf_set_relatives/edge_cases.py
 ```

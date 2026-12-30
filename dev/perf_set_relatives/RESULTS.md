@@ -187,7 +187,7 @@ unless noted (4 vCPU Intel Xeon, Linux 6.12.120+).
 | After / fix branch | `cursor/fix-set-relatives-dag-hash-5b6d` @ `8e300914a7` + uncommitted Round 2 docs |
 | Task SDK (main) | requires-python `>=3.11,!=3.15.*` — **Python 3.10 cannot resolve on main** |
 | Release tag | Airflow `3.4.1` (`d598b0dce4`), task-sdk **1.4.1** |
-| Round 2 bench | `bench_round2.py`, n_runs=10 (sizes ≤10000) / n_runs=3 (size 20000 before) |
+| Round 2 bench | n_runs=10 (sizes ≤10000) / n_runs=3 (size 20000 before) |
 
 ### 1. Correctness — full / broad suites
 
@@ -240,7 +240,7 @@ Generated fingerprint equality before vs after (scrubbed JSON SHA-256):
 | 200 | `f40152db5ffeeda6…` |
 | 500 | `210229c4b396f1b5…` |
 
-**Semantic note (equal-but-distinct Dags):** pure identity rejects `copy.deepcopy(dag)` wiring even when `dag == other`. Open upstream PR [#79350](https://github.com/apache/airflow/pull/79350) preserves that case via identity-dedupe then `set` fallback. See `REVIEW_FAQ.md`.
+**Semantic note (equal-but-distinct Dags):** pure identity rejects `copy.deepcopy(dag)` wiring even when `dag == other`. Open upstream PR [#79350](https://github.com/apache/airflow/pull/79350) preserves that case via identity-dedupe then `set` fallback.
 
 ### 3. Statistics (n=10; median / min / max / stdev)
 
