@@ -37,3 +37,10 @@ cleaning up — all against a SQLite ADBC connection.
     :end-before: [END howto_adbc_hook]
 
 See :ref:`Connection types <howto/connection:adbc>` for how to configure the ``adbc`` connection.
+
+Drivers installed with `dbc <https://github.com/columnar-tech/dbc>`__
+(``dbc install sqlite``, ``dbc install postgresql``, …) can be referenced by
+their short manifest name in the connection ``extra`` — for example
+``{"driver": "sqlite"}`` — without a pip package or a hard-coded shared-library
+path.  See the connection docs for ``load_flags`` and
+``additional_manifest_search_path_list``.

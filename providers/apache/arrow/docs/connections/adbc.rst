@@ -51,8 +51,21 @@ Extra (JSON)
     A JSON object with the following recognized keys:
 
     ``driver`` *(string)*
-        Python package name of the ADBC driver to load, e.g.
-        ``"adbc_driver_postgresql"`` or ``"adbc_driver_sqlite"``.
+        ADBC driver to load.  One of:
+
+        * a Python package whose wheel ships the shared library, e.g.
+          ``"adbc_driver_postgresql"`` or ``"adbc_driver_sqlite"`` — the
+          hook resolves the bundled library path;
+        * a filesystem path to a shared library or ``.toml`` manifest;
+        * a short driver / manifest name known to the ADBC driver manager,
+          e.g. ``"postgresql"``, ``"sqlite"``, or ``"duckdb"``.  This is
+          how drivers installed with
+          `dbc <https://github.com/columnar-tech/dbc>`__
+          (``dbc install postgresql``) are referenced: dbc registers a
+          manifest under the user or system ADBC drivers directory, and
+          the driver manager loads it by name.  Requires
+          ``adbc-driver-manager`` 1.8.0 or newer.
+
         When omitted the hook derives the name from the dialect as
         ``adbc_driver_<dialect>``.
 
@@ -61,6 +74,22 @@ Extra (JSON)
         ``"adbc_driver_sqlite.dbapi.connect"``.  Most drivers do not need
         this; it is only required when the automatic entrypoint discovery
         built into ``adbc_driver_manager`` cannot locate the function.
+        Manifest / dbc drivers usually do not need this either.
+
+    ``load_flags`` *(string or int, optional)*
+        Bitmask controlling which directories the driver manager searches for
+        manifests (environment, user, system, allow relative paths).
+        Forwarded as the ``load_flags`` database option.  See
+        `ADBC Driver Manager and Manifests
+        <https://arrow.apache.org/adbc/current/format/driver_manifests.html>`__.
+
+    ``additional_manifest_search_path_list`` *(string, optional)*
+        Extra directories to search for ``*.toml`` driver manifests, as an
+        OS-delimited list (``:`` on Unix, ``;`` on Windows).  Forwarded as
+        the matching driver-manager database option.  Useful when manifests
+        live outside the default user/system locations
+        (``~/.config/adbc/drivers`` on Linux,
+        ``~/Library/Application Support/ADBC/Drivers`` on macOS).
 
     ``dialect`` *(string, optional)*
         SQL dialect name used to build the URI scheme and derive the
@@ -70,7 +99,10 @@ Extra (JSON)
         Keyword arguments forwarded verbatim to the ADBC
         ``AdbcDatabase`` constructor (database-level connection settings).
         ``uri`` is always injected automatically from the Host field and
-        must not be repeated here.  Common keys:
+        must not be repeated here.  ``load_flags`` and
+        ``additional_manifest_search_path_list`` may also be set here; when
+        the same key appears both as a top-level extra and under
+        ``db_kwargs``, the value under ``db_kwargs`` wins.  Common keys:
 
         .. list-table::
            :header-rows: 1
@@ -139,13 +171,14 @@ Extra (JSON)
     permissions to untrusted Dag authors.
 
     Similarly, the ``driver`` and ``entrypoint`` extras load shared libraries
-    or Python symbols by name.  Treat them with the same level of trust as
-    executable code.
+    or Python symbols by name.  ``load_flags`` and
+    ``additional_manifest_search_path_list`` control where those libraries are
+    discovered.  Treat them with the same level of trust as executable code.
 
 Examples
 --------
 
-SQLite in-memory database:
+SQLite in-memory database (pip-installed driver package):
 
 .. code-block:: json
 
@@ -153,7 +186,20 @@ SQLite in-memory database:
       "driver": "adbc_driver_sqlite"
     }
 
-PostgreSQL with extra driver options:
+PostgreSQL with a driver installed via ``dbc`` (manifest / short name):
+
+.. code-block:: bash
+
+    dbc install postgresql
+
+.. code-block:: json
+
+    {
+      "driver": "postgresql",
+      "dialect": "postgresql"
+    }
+
+PostgreSQL with a pip-installed driver package and extra driver options:
 
 .. code-block:: json
 
@@ -166,6 +212,16 @@ PostgreSQL with extra driver options:
       "conn_kwargs": {
         "adbc.connection.autocommit": "true"
       }
+    }
+
+DuckDB via dbc with an extra manifest search path:
+
+.. code-block:: json
+
+    {
+      "driver": "duckdb",
+      "dialect": "duckdb",
+      "additional_manifest_search_path_list": "/opt/adbc/drivers"
     }
 
 Usage

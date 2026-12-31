@@ -3579,7 +3579,7 @@ requires-dist = [
     { name = "adbc-driver-bigquery", marker = "extra == 'bigquery'", specifier = ">=1.7.0" },
     { name = "adbc-driver-flightsql", marker = "extra == 'all'", specifier = ">=1.7.0" },
     { name = "adbc-driver-flightsql", marker = "extra == 'flightsql'", specifier = ">=1.7.0" },
-    { name = "adbc-driver-manager", specifier = ">=1.7.0" },
+    { name = "adbc-driver-manager", specifier = ">=1.8.0" },
     { name = "adbc-driver-postgresql", marker = "extra == 'all'", specifier = ">=1.7.0" },
     { name = "adbc-driver-postgresql", marker = "extra == 'postgresql'", specifier = ">=1.7.0" },
     { name = "adbc-driver-snowflake", marker = "extra == 'all'", specifier = ">=1.7.0" },

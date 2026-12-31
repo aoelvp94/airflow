@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import importlib
+import importlib.machinery
 import json
 import logging
 from unittest import mock
@@ -460,7 +461,7 @@ class TestAdbcHook:
             ),
         )
         hook = self._make_real_conn_hook(conn)
-        hook.__dict__["_driver_path"] = "adbc_driver_sqlite"
+        hook.__dict__["resolved_driver"] = "adbc_driver_sqlite"
 
         hook.get_conn()
 
@@ -488,7 +489,7 @@ class TestAdbcHook:
             ),
         )
         hook = self._make_real_conn_hook(conn)
-        hook.__dict__["_driver_path"] = "adbc_driver_sqlite"
+        hook.__dict__["resolved_driver"] = "adbc_driver_sqlite"
 
         hook.get_conn()
 
@@ -513,7 +514,7 @@ class TestAdbcHook:
             ),
         )
         hook = self._make_real_conn_hook(conn)
-        hook.__dict__["_driver_path"] = "adbc_driver_sqlite"
+        hook.__dict__["resolved_driver"] = "adbc_driver_sqlite"
 
         hook.get_conn()
 
@@ -550,10 +551,151 @@ class TestAdbcHook:
             extra=json.dumps({"driver": "adbc_driver_sqlite"}),
         )
         hook = self._make_real_conn_hook(conn)
-        hook.__dict__["_driver_path"] = "adbc_driver_sqlite"
+        hook.__dict__["resolved_driver"] = "adbc_driver_sqlite"
 
         hook.get_conn()
 
         kw = mock_connect.call_args.kwargs
         assert kw["conn_kwargs"] == {}
         assert kw["entrypoint"] is None
+
+    @pytest.mark.parametrize(
+        ("driver", "is_filesystem"),
+        [
+            pytest.param("postgresql", False, id="manifest-short-name"),
+            pytest.param("sqlite", False, id="sqlite-short-name"),
+            pytest.param("adbc_driver_sqlite", False, id="package-name-not-a-path"),
+            pytest.param("/usr/lib/libadbc_driver_sqlite.so", True, id="absolute-so"),
+            pytest.param(r"C:\drivers\adbc_driver.dll", True, id="windows-path"),
+            pytest.param("relative/libadbc.so", True, id="relative-path"),
+            pytest.param("postgresql.toml", True, id="manifest-file"),
+            pytest.param("libadbc_driver_sqlite.dylib", True, id="dylib-name"),
+        ],
+    )
+    def test_is_filesystem_driver(self, driver, is_filesystem):
+        assert AdbcHook._is_filesystem_driver(driver) is is_filesystem
+
+    @mock.patch("airflow.providers.apache.arrow.hooks.adbc.importlib.util.find_spec", autospec=True)
+    def test_resolved_driver_passes_manifest_name_through(self, find_spec):
+        """dbc / manifest short names must not go through pip package path lookup."""
+        find_spec.return_value = None
+        conn = Connection(
+            conn_id="adbc_default",
+            conn_type="adbc",
+            host="postgresql://localhost/db",
+            extra=json.dumps({"driver": "postgresql", "dialect": "postgresql"}),
+        )
+        hook = self._make_real_conn_hook(conn)
+
+        assert hook.resolved_driver == "postgresql"
+        find_spec.assert_called_with("postgresql")
+
+    @mock.patch("airflow.providers.apache.arrow.hooks.adbc.importlib.util.find_spec", autospec=True)
+    def test_resolved_driver_uses_package_path_when_importable(self, find_spec):
+        """Pip-installed ``adbc_driver_*`` packages keep the historical shared-library resolution."""
+        find_spec.return_value = mock.MagicMock(spec=importlib.machinery.ModuleSpec)
+        conn = Connection(
+            conn_id="adbc_default",
+            conn_type="adbc",
+            host="file::memory:",
+            extra=json.dumps({"driver": "adbc_driver_sqlite"}),
+        )
+        hook = self._make_real_conn_hook(conn)
+        hook.__dict__["_driver_path"] = "/site-packages/adbc_driver_sqlite/libadbc_driver_sqlite.so"
+
+        assert hook.resolved_driver == "/site-packages/adbc_driver_sqlite/libadbc_driver_sqlite.so"
+        find_spec.assert_called_with("adbc_driver_sqlite")
+
+    @mock.patch("airflow.providers.apache.arrow.hooks.adbc.connect", autospec=True)
+    @mock.patch(
+        "airflow.providers.apache.arrow.hooks.adbc.importlib.util.find_spec",
+        autospec=True,
+        return_value=None,
+    )
+    def test_get_conn_passes_manifest_driver_name(self, _find_spec, mock_connect):
+        conn = Connection(
+            conn_id="adbc_default",
+            conn_type="adbc",
+            host="file::memory:",
+            extra=json.dumps({"driver": "sqlite", "dialect": "sqlite"}),
+        )
+        hook = self._make_real_conn_hook(conn)
+
+        hook.get_conn()
+
+        mock_connect.assert_called_once()
+        kw = mock_connect.call_args.kwargs
+        assert kw["driver"] == "sqlite"
+        assert kw["entrypoint"] is None
+        assert kw["db_kwargs"]["uri"] == "file::memory:"
+        assert "load_flags" not in kw["db_kwargs"]
+        assert "additional_manifest_search_path_list" not in kw["db_kwargs"]
+
+    @mock.patch("airflow.providers.apache.arrow.hooks.adbc.connect", autospec=True)
+    @mock.patch(
+        "airflow.providers.apache.arrow.hooks.adbc.importlib.util.find_spec",
+        autospec=True,
+        return_value=None,
+    )
+    def test_get_conn_forwards_manifest_search_options(self, _find_spec, mock_connect):
+        conn = Connection(
+            conn_id="adbc_default",
+            conn_type="adbc",
+            host="file::memory:",
+            extra=json.dumps(
+                {
+                    "driver": "duckdb",
+                    "load_flags": 15,
+                    "additional_manifest_search_path_list": "/opt/adbc/drivers:/tmp/drivers",
+                }
+            ),
+        )
+        hook = self._make_real_conn_hook(conn)
+
+        hook.get_conn()
+
+        kw = mock_connect.call_args.kwargs
+        assert kw["driver"] == "duckdb"
+        assert kw["db_kwargs"]["load_flags"] == "15"
+        assert kw["db_kwargs"]["additional_manifest_search_path_list"] == "/opt/adbc/drivers:/tmp/drivers"
+
+    @mock.patch("airflow.providers.apache.arrow.hooks.adbc.connect", autospec=True)
+    @mock.patch(
+        "airflow.providers.apache.arrow.hooks.adbc.importlib.util.find_spec",
+        autospec=True,
+        return_value=None,
+    )
+    def test_get_conn_db_kwargs_override_top_level_manager_options(self, _find_spec, mock_connect):
+        conn = Connection(
+            conn_id="adbc_default",
+            conn_type="adbc",
+            host="file::memory:",
+            extra=json.dumps(
+                {
+                    "driver": "sqlite",
+                    "load_flags": "7",
+                    "db_kwargs": {"load_flags": "15", "username": "ignored-by-sqlite"},
+                }
+            ),
+        )
+        hook = self._make_real_conn_hook(conn)
+
+        hook.get_conn()
+
+        kw = mock_connect.call_args.kwargs
+        assert kw["db_kwargs"]["load_flags"] == "15"
+        assert kw["db_kwargs"]["username"] == "ignored-by-sqlite"
+
+    @mock.patch("airflow.providers.apache.arrow.hooks.adbc.connect", autospec=True)
+    def test_get_conn_filesystem_driver_path_passthrough(self, mock_connect):
+        conn = Connection(
+            conn_id="adbc_default",
+            conn_type="adbc",
+            host="file::memory:",
+            extra=json.dumps({"driver": "/usr/local/lib/libadbc_driver_sqlite.so"}),
+        )
+        hook = self._make_real_conn_hook(conn)
+
+        hook.get_conn()
+
+        assert mock_connect.call_args.kwargs["driver"] == "/usr/local/lib/libadbc_driver_sqlite.so"

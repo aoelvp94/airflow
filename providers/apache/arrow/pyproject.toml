@@ -60,7 +60,9 @@ requires-python = ">=3.11"
 dependencies = [
     "apache-airflow>=2.11.0",
     "apache-airflow-providers-common-sql>=1.28.2",
-    "adbc-driver-manager>=1.7.0",
+    # 1.8.0+ (ADBC Libraries 20) is required for reliable driver-manifest discovery
+    # by short name (e.g. drivers installed with dbc: ``dbc install postgresql``).
+    "adbc-driver-manager>=1.8.0",
     "more-itertools>=9.0.0",
     "pyarrow>=16.1.0; python_version < '3.13'",
     "pyarrow>=18.0.0; python_version >= '3.13'",

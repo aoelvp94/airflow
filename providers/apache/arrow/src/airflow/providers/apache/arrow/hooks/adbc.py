@@ -17,6 +17,8 @@
 # under the License.
 from __future__ import annotations
 
+import importlib.util
+import os
 import pathlib
 import re
 import sys
@@ -36,6 +38,11 @@ from airflow.providers.common.sql.hooks.sql import DbApiHook
 
 if TYPE_CHECKING:
     from adbc_driver_manager.dbapi import Cursor
+
+# ADBC driver-manager options accepted as connection extras (and/or nested under
+# ``db_kwargs``). Values are forwarded into ``connect(..., db_kwargs=...)``.
+_DRIVER_MANAGER_DB_KWARGS = ("load_flags", "additional_manifest_search_path_list")
+_SHARED_LIBRARY_SUFFIXES = (".so", ".dylib", ".dll", ".toml")
 
 
 def fetch_all_handler(cursor) -> list[tuple] | None:
@@ -83,13 +90,36 @@ class AdbcHook(DbApiHook):
         - Exposes configuration via connection extras: driver, entrypoint, db_kwargs, conn_kwargs, dialect.
 
     Connection Extras:
-        - driver: Name of the ADBC driver to use (e.g., "adbc_driver_postgresql").
+        - driver: ADBC driver to load. Accepts:
+
+          * a Python package name whose wheel ships the shared library
+            (e.g. ``"adbc_driver_postgresql"``) — the hook resolves the
+            bundled ``.so``/``.dylib``/``.dll``;
+          * a filesystem path to a shared library or ``.toml`` manifest;
+          * a short driver / manifest name registered with the ADBC driver
+            manager (e.g. ``"postgresql"``, ``"sqlite"``, ``"duckdb"``),
+            including drivers installed with dbc
+            (https://github.com/columnar-tech/dbc, ``dbc install postgresql``).
+            The name is passed through to ``adbc_driver_manager.dbapi.connect``
+            for manifest discovery.
+
+          When omitted, the hook derives ``adbc_driver_<dialect>``.
         - entrypoint: Optional Python entrypoint for the driver.
+        - load_flags: Optional bitmask (as a string) controlling which
+          directories the driver manager searches for manifests. Forwarded as
+          the ``load_flags`` database option.
+        - additional_manifest_search_path_list: Optional OS-delimited list of
+          extra directories to search for ``*.toml`` driver manifests
+          (``:`` on Unix, ``;`` on Windows). Forwarded as the matching
+          driver-manager database option.
         - db_kwargs: Driver-specific database initialization options passed to
           ``AdbcDatabase``.  Keys and value types are defined by the driver
           (e.g., ``"username"``, ``"password"`` for the PostgreSQL driver).
           Do **not** put ADBC connection options here — they belong in
-          ``conn_kwargs``.
+          ``conn_kwargs``.  ``load_flags`` /
+          ``additional_manifest_search_path_list`` may also be set here; when
+          the same key appears both as a top-level extra and under
+          ``db_kwargs``, the value under ``db_kwargs`` wins.
         - conn_kwargs: ADBC connection options as string key-value pairs.
           Keys must use the canonical dotted ADBC option names, for example:
           ``"adbc.connection.autocommit": "true"``,
@@ -129,6 +159,20 @@ class AdbcHook(DbApiHook):
             },
         }
 
+    @staticmethod
+    def _is_filesystem_driver(driver: str) -> bool:
+        """Return True when *driver* is a library/manifest path, not a bare name."""
+        if os.sep in driver or (os.altsep is not None and os.altsep in driver):
+            return True
+        return driver.endswith(_SHARED_LIBRARY_SUFFIXES)
+
+    @classmethod
+    def _is_python_package_driver(cls, driver: str) -> bool:
+        """Return True when *driver* names an importable Python package (pip wheel)."""
+        if cls._is_filesystem_driver(driver):
+            return False
+        return importlib.util.find_spec(driver) is not None
+
     @cached_property
     def _driver_path(self) -> str:
         # Wheels bundle the shared library
@@ -153,6 +197,20 @@ class AdbcHook(DbApiHook):
         # Let the driver manager fall back to (DY)LD_LIBRARY_PATH/PATH
         # (It will insert 'lib', 'so', etc. as needed)
         return self.driver
+
+    @cached_property
+    def resolved_driver(self) -> str:
+        """
+        Return the ``driver`` argument handed to ``adbc_driver_manager.dbapi.connect``.
+
+        Pip-installed driver packages are resolved to their bundled shared library
+        (historical behaviour). Manifest / dbc short names and filesystem paths are
+        passed through unchanged so the driver manager can discover them.
+        """
+        driver = self.driver
+        if self._is_python_package_driver(driver):
+            return self._driver_path
+        return driver
 
     @cached_property
     def uri(self) -> str:
@@ -191,7 +249,15 @@ class AdbcHook(DbApiHook):
 
     @cached_property
     def db_kwargs(self) -> dict:
-        return {**{"uri": self.uri}, **self.connection_extra_lower.get("db_kwargs", {})}
+        extras = self.connection_extra_lower
+        kwargs: dict[str, Any] = {"uri": self.uri}
+        for key in _DRIVER_MANAGER_DB_KWARGS:
+            if key in extras:
+                value = extras[key]
+                # ADBC SetOption expects strings; accept ints for load_flags convenience.
+                kwargs[key] = str(value) if key == "load_flags" and not isinstance(value, str) else value
+        kwargs.update(extras.get("db_kwargs", {}))
+        return kwargs
 
     @cached_property
     def conn_kwargs(self) -> dict:
@@ -203,7 +269,7 @@ class AdbcHook(DbApiHook):
 
     def get_conn(self) -> Connection:
         return connect(
-            driver=self._driver_path,
+            driver=self.resolved_driver,
             entrypoint=self.entrypoint,
             db_kwargs=self.db_kwargs,
             conn_kwargs=self.conn_kwargs,
