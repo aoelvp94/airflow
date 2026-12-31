@@ -34,6 +34,7 @@
     :caption: Guides
 
     Connection types <connections>
+    Table Health Census <table-health>
 
 .. toctree::
     :hidden:

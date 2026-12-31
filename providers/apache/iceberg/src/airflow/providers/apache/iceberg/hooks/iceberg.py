@@ -16,12 +16,22 @@
 # under the License.
 from __future__ import annotations
 
+from collections.abc import Sequence
 from functools import cached_property
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import requests
 from pyiceberg.catalog import load_catalog
 
+from airflow.providers.apache.iceberg.health import (
+    DEFAULT_HEALTH_RULES,
+    CensusStrategy,
+    HealthRules,
+    TableHealth,
+    error_table_health,
+    evaluate_table_health,
+    matches_table_filter,
+)
 from airflow.providers.common.compat.sdk import BaseHook
 
 if TYPE_CHECKING:
@@ -248,3 +258,91 @@ class IcebergHook(BaseHook):
             rows = arrow_table.slice(offset=num_rows - limit, length=limit).to_pylist()
         rows.reverse()
         return rows
+
+    # ---- Table health census ----
+
+    def table_health(
+        self,
+        table_name: str,
+        *,
+        rules: HealthRules | None = None,
+        strategy: CensusStrategy = "prefilter",
+        now_ms: int | None = None,
+    ) -> TableHealth:
+        """
+        Compute read-only health metrics and maintenance eligibility for a single table.
+
+        :param table_name: Fully-qualified table name ("namespace.table").
+        :param rules: Optional :class:`~airflow.providers.apache.iceberg.health.HealthRules`.
+        :param strategy: Census strategy (``"prefilter"``, ``"manifests"``, ``"summary"``,
+            or ``"partition_aware"``).
+        :param now_ms: Optional epoch milliseconds override for age-based checks.
+        :return: JSON-serializable :class:`~airflow.providers.apache.iceberg.health.TableHealth`.
+        """
+        table = self.load_table(table_name)
+        return evaluate_table_health(
+            table,
+            table_name,
+            rules=rules or DEFAULT_HEALTH_RULES,
+            strategy=strategy,
+            now_ms=now_ms,
+        )
+
+    def namespace_health(
+        self,
+        namespace: str | None = None,
+        *,
+        tables: Sequence[str] | None = None,
+        include: str | None = None,
+        exclude: str | None = None,
+        rules: HealthRules | None = None,
+        strategy: CensusStrategy = "prefilter",
+        on_error: Literal["warn", "raise"] = "warn",
+        now_ms: int | None = None,
+    ) -> list[TableHealth]:
+        """
+        Run a read-only health census across tables in a namespace or an explicit table list.
+
+        :param namespace: Namespace to list tables from (optional if ``tables`` has fully-qualified names).
+        :param tables: Explicit table names to inspect instead of listing ``namespace``.
+        :param include: Optional ``fnmatch`` pattern to include matching tables.
+        :param exclude: Optional ``fnmatch`` pattern to exclude matching tables.
+        :param rules: Optional :class:`~airflow.providers.apache.iceberg.health.HealthRules`.
+        :param strategy: Census strategy (default ``"prefilter"``).
+        :param on_error: ``"warn"`` to record per-table failures and continue, or ``"raise"`` to abort.
+        :param now_ms: Optional epoch milliseconds override for age-based checks.
+        :return: List of :class:`~airflow.providers.apache.iceberg.health.TableHealth` records.
+        """
+        if namespace is None and not tables:
+            raise ValueError("Either 'namespace' or 'tables' must be provided")
+        if on_error not in ("warn", "raise"):
+            raise ValueError(f"Unsupported on_error mode {on_error!r}; expected 'warn' or 'raise'")
+
+        effective_rules = rules or DEFAULT_HEALTH_RULES
+        if tables is not None:
+            candidates = [
+                t if "." in t else f"{namespace}.{t}" if namespace is not None else t for t in tables
+            ]
+        elif namespace is not None:
+            candidates = sorted(self.list_tables(namespace))
+        else:
+            raise ValueError("Either 'namespace' or 'tables' must be provided")
+
+        selected = [t for t in candidates if matches_table_filter(t, include=include, exclude=exclude)]
+        results: list[TableHealth] = []
+        for table_name in selected:
+            try:
+                results.append(
+                    self.table_health(
+                        table_name,
+                        rules=effective_rules,
+                        strategy=strategy,
+                        now_ms=now_ms,
+                    )
+                )
+            except Exception as exc:
+                if on_error == "raise":
+                    raise
+                self.log.warning("Failed to inspect Iceberg table %s: %s", table_name, exc)
+                results.append(error_table_health(table_name, exc, strategy))
+        return results
