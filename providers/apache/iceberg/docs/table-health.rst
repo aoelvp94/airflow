@@ -63,3 +63,18 @@ Example
     :language: python
     :start-after: [START howto_operator_iceberg_table_health]
     :end-before: [END howto_operator_iceberg_table_health]
+
+Asset events and Airflow 3 UI plugin
+------------------------------------
+
+Pass ``emit_asset_events=True`` to
+:class:`~airflow.providers.apache.iceberg.operators.health.IcebergTableHealthOperator` to emit one
+Airflow asset event per inspected table under an ``iceberg://<conn_id>/<namespace>.<table>`` URI
+(via an :class:`~airflow.sdk.AssetAlias`, default ``"iceberg_table_health"``). Events are emitted
+for every inspected table, even when ``only_eligible=True`` filters the XCom output, so cleared
+warnings return to ``ok``.
+
+On Airflow 3.1+, the bundled :class:`~airflow.providers.apache.iceberg.plugins.health.IcebergHealthPlugin`
+registers a read-only **Iceberg Health** view under **Browse** (backed by a FastAPI app at
+``/iceberg-health``) that displays the latest health event per table directly from Airflow's
+``AssetEvent`` table without adding new database tables.

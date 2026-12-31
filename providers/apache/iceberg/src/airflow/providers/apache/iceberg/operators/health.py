@@ -18,19 +18,23 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from functools import cached_property
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from airflow.providers.apache.iceberg.health import (
     CENSUS_STRATEGIES,
     CensusStrategy,
     HealthRules,
     TableHealth,
+    health_event_extra,
+    iceberg_asset_uri,
 )
 from airflow.providers.apache.iceberg.hooks.iceberg import IcebergHook
-from airflow.providers.common.compat.sdk import BaseOperator
+from airflow.providers.common.compat.sdk import Asset, AssetAlias, BaseOperator
 
 if TYPE_CHECKING:
     from airflow.providers.common.compat.sdk import Context
+
+DEFAULT_ASSET_ALIAS_NAME = "iceberg_table_health"
 
 
 class IcebergTableHealthOperator(BaseOperator):
@@ -39,6 +43,8 @@ class IcebergTableHealthOperator(BaseOperator):
 
     Returns a JSON-serializable list of :class:`~airflow.providers.apache.iceberg.health.TableHealth`
     dictionaries via XCom so downstream tasks can fan out per table with ``.expand()``.
+    When ``emit_asset_events=True``, emits one Airflow asset event per inspected table under
+    an ``iceberg://`` URI with the health metrics attached as event metadata.
 
     :param namespace: Iceberg namespace to inspect. Optional when ``tables`` contains
         fully-qualified ``namespace.table`` identifiers.
@@ -54,6 +60,10 @@ class IcebergTableHealthOperator(BaseOperator):
     :param only_eligible: When ``True``, return only tables flagged as eligible for maintenance.
     :param on_error: Per-table failure handling: ``"warn"`` (default, record error and continue)
         or ``"raise"`` (fail the task on the first table error).
+    :param emit_asset_events: When ``True``, emit one ``iceberg://`` asset event per inspected
+        table with its health summary in ``extra``. Defaults to ``False``.
+    :param asset_alias_name: Name of the :class:`~airflow.sdk.AssetAlias` attached as an outlet
+        when ``emit_asset_events=True``. Defaults to ``"iceberg_table_health"``.
     """
 
     template_fields: Sequence[str] = ("namespace", "tables", "include", "exclude", "iceberg_conn_id")
@@ -70,8 +80,16 @@ class IcebergTableHealthOperator(BaseOperator):
         strategy: CensusStrategy = "prefilter",
         only_eligible: bool = False,
         on_error: Literal["warn", "raise"] = "warn",
-        **kwargs,
+        emit_asset_events: bool = False,
+        asset_alias_name: str = DEFAULT_ASSET_ALIAS_NAME,
+        **kwargs: Any,
     ) -> None:
+        if emit_asset_events:
+            existing_outlets = list(kwargs.get("outlets") or [])
+            alias = AssetAlias(name=asset_alias_name)
+            if not any(isinstance(o, AssetAlias) and o.name == asset_alias_name for o in existing_outlets):
+                existing_outlets.append(alias)
+            kwargs["outlets"] = existing_outlets
         super().__init__(**kwargs)
         if namespace is None and tables is None:
             raise ValueError("Either 'namespace' or 'tables' must be provided")
@@ -89,10 +107,25 @@ class IcebergTableHealthOperator(BaseOperator):
         self.strategy: CensusStrategy = strategy
         self.only_eligible = only_eligible
         self.on_error: Literal["warn", "raise"] = on_error
+        self.emit_asset_events = emit_asset_events
+        self.asset_alias_name = asset_alias_name
 
     @cached_property
     def hook(self) -> IcebergHook:
         return IcebergHook(iceberg_conn_id=self.iceberg_conn_id)
+
+    def _emit_events(self, context: Context, results: Sequence[TableHealth]) -> None:
+        outlet_events = context.get("outlet_events")
+        if outlet_events is None:
+            return
+        alias = AssetAlias(name=self.asset_alias_name)
+        accessor = outlet_events[alias]
+        for row in results:
+            uri = iceberg_asset_uri(row["table"], self.iceberg_conn_id)
+            accessor.add(
+                Asset(uri=uri),
+                extra=health_event_extra(row, iceberg_conn_id=self.iceberg_conn_id),
+            )
 
     def execute(self, context: Context) -> list[TableHealth]:
         results = self.hook.namespace_health(
@@ -104,6 +137,8 @@ class IcebergTableHealthOperator(BaseOperator):
             strategy=self.strategy,
             on_error=self.on_error,
         )
+        if self.emit_asset_events:
+            self._emit_events(context, results)
         eligible = [row for row in results if row["eligible"]]
         critical = sum(1 for row in results if row["severity"] == "critical")
         warning = sum(1 for row in results if row["severity"] == "warning")

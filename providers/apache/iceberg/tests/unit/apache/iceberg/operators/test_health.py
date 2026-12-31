@@ -20,8 +20,14 @@ from unittest.mock import patch
 
 import pytest
 
-from airflow.providers.apache.iceberg.health import HealthRules, TableHealth
+from airflow.providers.apache.iceberg.health import (
+    ICEBERG_HEALTH_EVENT_SOURCE,
+    HealthRules,
+    TableHealth,
+    iceberg_asset_uri,
+)
 from airflow.providers.apache.iceberg.operators.health import IcebergTableHealthOperator
+from airflow.providers.common.compat.sdk import Asset, AssetAlias
 
 
 def _health(name: str, *, eligible: bool, severity: str = "ok") -> TableHealth:
@@ -101,3 +107,44 @@ class TestIcebergTableHealthOperator:
         )
         res_elig = op_elig.execute(context={})
         assert [r["table"] for r in res_elig] == ["db.warn", "db.crit"]
+
+    def test_emit_asset_events_default_off(self):
+        op = IcebergTableHealthOperator(task_id="t_off", namespace="db")
+        assert op.emit_asset_events is False
+        assert not op.outlets
+
+    @patch("airflow.providers.apache.iceberg.operators.health.IcebergHook", autospec=True)
+    def test_emit_asset_events_emits_for_all_inspected_tables(self, mock_hook_cls):
+        rows = [
+            _health("db.ok", eligible=False, severity="ok"),
+            _health("db.crit", eligible=True, severity="critical"),
+        ]
+        mock_hook_cls.return_value.namespace_health.return_value = rows
+
+        op = IcebergTableHealthOperator(
+            task_id="t_emit",
+            namespace="db",
+            iceberg_conn_id="iceberg_prod",
+            only_eligible=True,
+            emit_asset_events=True,
+            asset_alias_name="custom_iceberg_health",
+        )
+        assert any(isinstance(o, AssetAlias) and o.name == "custom_iceberg_health" for o in op.outlets)
+
+        recorded: list[tuple[Asset, dict]] = []
+
+        class _FakeAccessor:
+            def add(self, asset: Asset, extra: dict | None = None) -> None:
+                recorded.append((asset, extra or {}))
+
+        alias = AssetAlias(name="custom_iceberg_health")
+        res = op.execute(context={"outlet_events": {alias: _FakeAccessor()}})  # type: ignore[arg-type]
+
+        assert [r["table"] for r in res] == ["db.crit"]
+        assert len(recorded) == 2
+        assert recorded[0][0].uri == iceberg_asset_uri("db.ok", "iceberg_prod")
+        assert recorded[0][1]["source"] == ICEBERG_HEALTH_EVENT_SOURCE
+        assert recorded[0][1]["severity"] == "ok"
+        assert recorded[1][0].uri == "iceberg://iceberg_prod/db.crit"
+        assert recorded[1][1]["severity"] == "critical"
+        assert recorded[1][1]["eligible"] is True

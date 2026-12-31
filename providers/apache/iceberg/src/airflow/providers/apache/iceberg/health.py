@@ -19,7 +19,7 @@ from __future__ import annotations
 import fnmatch
 import time
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Literal, TypedDict
+from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
 import pyarrow.compute as pc
 from pyiceberg.table.refs import SnapshotRefType
@@ -28,6 +28,8 @@ if TYPE_CHECKING:
     from pyiceberg.table import Table
 
 HOUR_MS = 3_600_000
+ICEBERG_ASSET_SCHEME = "iceberg"
+ICEBERG_HEALTH_EVENT_SOURCE = "iceberg_table_health"
 DAY_MS = 86_400_000
 
 Severity = Literal["ok", "warning", "critical"]
@@ -418,3 +420,36 @@ def evaluate_table_health(
         manifest_count=table.inspect.manifests().num_rows,
         strategy_used=used,
     )
+
+
+def iceberg_asset_uri(table_name: str, iceberg_conn_id: str | None = None) -> str:
+    """Build a canonical iceberg:// asset URI for an Iceberg table."""
+    if iceberg_conn_id:
+        return f"{ICEBERG_ASSET_SCHEME}://{iceberg_conn_id}/{table_name}"
+    return f"{ICEBERG_ASSET_SCHEME}://{table_name}"
+
+
+def health_event_extra(
+    health: TableHealth,
+    *,
+    iceberg_conn_id: str | None = None,
+) -> dict[str, Any]:
+    """Build compact JSON-serializable asset event extra metadata from a TableHealth record."""
+    return {
+        "source": ICEBERG_HEALTH_EVENT_SOURCE,
+        "iceberg_conn_id": iceberg_conn_id,
+        "table": health["table"],
+        "eligible": health["eligible"],
+        "severity": health["severity"],
+        "reasons": list(health["reasons"]),
+        "snapshot_count": health["snapshot_count"],
+        "recent_commits": health["recent_commits"],
+        "data_files": health["data_files"],
+        "delete_files": health["delete_files"],
+        "small_files": health["small_files"],
+        "total_bytes": health["total_bytes"],
+        "manifest_count": health["manifest_count"],
+        "stale_branches": list(health["stale_branches"]),
+        "strategy_used": health["strategy_used"],
+        "error": health["error"],
+    }

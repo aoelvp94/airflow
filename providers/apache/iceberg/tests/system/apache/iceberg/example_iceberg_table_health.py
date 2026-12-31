@@ -33,6 +33,7 @@ with DAG(dag_id="example_iceberg_table_health", schedule=None) as dag:
             max_delete_files=0,
         ),
         only_eligible=True,
+        emit_asset_events=True,
     )
 
     @task

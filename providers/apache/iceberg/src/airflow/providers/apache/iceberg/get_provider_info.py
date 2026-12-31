@@ -53,6 +53,12 @@ def get_provider_info():
                 "python-modules": ["airflow.providers.apache.iceberg.triggers.iceberg"],
             }
         ],
+        "plugins": [
+            {
+                "name": "iceberg_table_health",
+                "plugin-class": "airflow.providers.apache.iceberg.plugins.health.IcebergHealthPlugin",
+            }
+        ],
         "connection-types": [
             {
                 "hook-class-name": "airflow.providers.apache.iceberg.hooks.iceberg.IcebergHook",
