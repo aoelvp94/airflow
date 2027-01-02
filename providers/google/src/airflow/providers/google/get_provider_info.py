@@ -474,6 +474,12 @@ def get_provider_info():
                 ],
                 "tags": ["gmp"],
             },
+            {
+                "integration-name": "DuckDB on Google Cloud",
+                "external-doc-url": "https://duckdb.org/docs/stable/guides/network_cloud_storage/gcs_import",
+                "how-to-guide": ["/docs/apache-airflow-providers-google/operators/cloud/duckdb.rst"],
+                "tags": ["gcp"],
+            },
         ],
         "operators": [
             {
@@ -1094,6 +1100,10 @@ def get_provider_info():
                 "integration-name": "Google Bid Manager API",
                 "python-modules": ["airflow.providers.google.marketing_platform.hooks.bid_manager"],
             },
+            {
+                "integration-name": "DuckDB on Google Cloud",
+                "python-modules": ["airflow.providers.google.cloud.hooks.duckdb"],
+            },
         ],
         "bundles": [
             {
@@ -1600,6 +1610,19 @@ def get_provider_info():
                 "hook-class-name": "airflow.providers.google.cloud.hooks.looker.LookerHook",
                 "hook-name": "Google Data Studio",
                 "connection-type": "gcp_looker",
+            },
+            {
+                "hook-class-name": "airflow.providers.google.cloud.hooks.duckdb.GoogleDuckDBHook",
+                "hook-name": "DuckDB on Google Cloud",
+                "connection-type": "duckdb_google",
+                "ui-field-behaviour": {
+                    "hidden-fields": ["login", "password", "port", "schema"],
+                    "relabeling": {"host": "Database path"},
+                    "placeholders": {
+                        "host": "/tmp/analytics.duckdb (leave empty for an in-memory database)",
+                        "extra": '{\n  "gcp_conn_id": "google_cloud_default",\n  "credential_strategy": "access_token",\n  "memory_limit": "2GB",\n  "threads": 4\n}\n',
+                    },
+                },
             },
         ],
         "extra-links": [

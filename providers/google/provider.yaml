@@ -480,6 +480,14 @@ integrations:
     how-to-guide:
       - /docs/apache-airflow-providers-google/operators/marketing_platform/bid_manager.rst
     tags: [gmp]
+  # DuckDB itself is not a Google service: the generic hook, operator and ``duckdb`` connection type
+  # live in the ``duckdb`` provider. What lives here is only the Google-specific part, brokering Google
+  # Cloud credentials into a DuckDB session configured by its own connection type
+  - integration-name: DuckDB on Google Cloud
+    external-doc-url: https://duckdb.org/docs/stable/guides/network_cloud_storage/gcs_import
+    how-to-guide:
+      - /docs/apache-airflow-providers-google/operators/cloud/duckdb.rst
+    tags: [gcp]
 
 operators:
   - integration-name: Google Ads
@@ -949,6 +957,9 @@ hooks:
   - integration-name: Google Bid Manager API
     python-modules:
       - airflow.providers.google.marketing_platform.hooks.bid_manager
+  - integration-name: DuckDB on Google Cloud
+    python-modules:
+      - airflow.providers.google.cloud.hooks.duckdb
 
 bundles:
   - integration-name: Google Cloud Storage (GCS)
@@ -1395,6 +1406,26 @@ connection-types:
   - hook-class-name: airflow.providers.google.cloud.hooks.looker.LookerHook
     hook-name: "Google Data Studio"
     connection-type: gcp_looker
+  - hook-class-name: airflow.providers.google.cloud.hooks.duckdb.GoogleDuckDBHook
+    hook-name: "DuckDB on Google Cloud"
+    connection-type: duckdb_google
+    ui-field-behaviour:
+      hidden-fields:
+        - login
+        - password
+        - port
+        - schema
+      relabeling:
+        host: Database path
+      placeholders:
+        host: /tmp/analytics.duckdb (leave empty for an in-memory database)
+        extra: |
+          {
+            "gcp_conn_id": "google_cloud_default",
+            "credential_strategy": "access_token",
+            "memory_limit": "2GB",
+            "threads": 4
+          }
 
 extra-links:
   - airflow.providers.google.cloud.links.alloy_db.AlloyDBBackupsLink
